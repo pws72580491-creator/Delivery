@@ -142,9 +142,9 @@ function getPrevStockAtDate(si, targetDateStr) {
 
 function onStockDateChange(val) {
     const today = todayKST();
-    const minDate = kstAddDays(today, -1); // 재고 로그 보관 한계(어제) — 그 이전은 정확한 조회 불가
+    const minDate = stockLogMinDate(); // 재고 로그 보관 한계(최근 7일) — 그 이전은 정확한 조회 불가
     if (val && val < minDate) {
-        toast('❗ 재고 이력은 어제까지만 정확히 조회됩니다', 'var(--orange)');
+        toast(`❗ 재고 이력은 최근 ${STOCK_LOG_KEEP_DAYS}일(${minDate}~)까지만 조회됩니다`, 'var(--orange)');
         val = minDate;
         document.getElementById('stockViewDate').value = minDate;
     }
@@ -166,7 +166,7 @@ function resetStockToToday() {
     stockViewDate = '';
     const input = document.getElementById('stockViewDate');
     input.value = todayKST();
-    input.min   = kstAddDays(todayKST(), -1);
+    input.min   = stockLogMinDate();
     document.getElementById('stockHistoryBanner').classList.remove('visible');
     renderStock();
 }
@@ -176,7 +176,7 @@ function stockDateNav(delta) {
     const cur = input.value || todayKST();
     const next = kstAddDays(cur, delta);
     if (next > todayKST()) return; // 미래 날짜 이동 방지
-    if (next < kstAddDays(todayKST(), -1)) return; // 재고 로그는 어제·오늘만 보관 — 그 이전은 부정확하므로 이동 차단
+    if (next < stockLogMinDate()) return; // 재고 로그는 최근 7일만 보관 — 그 이전은 부정확하므로 이동 차단
     input.value = next;
     onStockDateChange(next);
 }

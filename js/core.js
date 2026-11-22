@@ -184,7 +184,7 @@ function showTab(name) {
     if (name === 'stock') {
         const sdInput = document.getElementById('stockViewDate');
         if (sdInput) {
-            sdInput.min = kstAddDays(todayKST(), -1); // 로그 보관 한계(어제) 이전 선택 차단
+            sdInput.min = stockLogMinDate(); // 로그 보관 한계(최근 7일) 이전 선택 차단
             if (!sdInput.value) sdInput.value = todayKST();
         }
         refreshStockCarryover(true);  // 재고 이월은 정합성상 항상 실행

@@ -203,7 +203,7 @@ function _getLightOrders() {
         .map(_minifyOrderLocal);
 }
 
-// Firebase 연결 중 로컬 저장용 경량 재고 (어제·오늘 이틀치 이력만 유지)
+// Firebase 연결 중 로컬 저장용 경량 재고 (최근 7일치 이력만 유지)
 
 function _getLightStock() {
     return stockItems.map(si => ({

@@ -24,7 +24,7 @@ function recalcStockFromOrders(silent = false) {
     const today = todayKST();
 
     // ① 오늘 전표가 요구하는 재고 변화량 (일반 납품: 음수 차감 / 반품·회수: 양수 입고)
-    //   ★ 오늘 전표만 대상 — 재고 이력이 어제·오늘만 보관되므로 과거 전표는 매번 다시 차감되는 심각한 버그가 됨
+    //   ★ 오늘 전표만 대상 — 재고 이력은 최근 7일만 보관되고 과거 전표의 차감은 날짜별로 따로 추적되지 않으므로 과거 전표는 매번 다시 차감되는 심각한 버그가 됨
     //   ★ delegatedBy(대납 전표)는 남(B)이 자기 재고로 배송한 거래 — 내(A) 재고와 무관하므로 제외
     const need = new Map();
     orders.forEach(o => {

@@ -142,18 +142,23 @@ function kstDateOfIso(iso) {
     return isNaN(t) ? '' : new Date(t + 9 * 60 * 60 * 1000).toISOString().slice(0, 10);
 }
 
-// 재고 이력을 어제·오늘(이틀)만 보관하고 그 이전 이력 삭제
-// — 재고 이월 계산은 어제 기준이므로 이틀이면 충분
+// 재고 이력 보관 기간(일). 오늘을 포함해 최근 N일의 이력만 보관하고 그 이전 이력은 삭제한다.
+// ★ v186: 2일(어제·오늘) → 7일. 재고 이월 계산은 어제 기준이라 2일로도 충분했지만, 지난 며칠의 재고를 날짜별로 확인할 수 있게 늘렸다.
+//   (이력은 재고 데이터와 함께 동기화되므로 늘리면 업로드되는 재고 데이터 크기도 함께 커진다)
+const STOCK_LOG_KEEP_DAYS = 7;
+// 재고 이력을 조회할 수 있는 가장 오래된 날짜 (오늘 포함 N일 → 오늘 기준 N-1일 전)
+function stockLogMinDate() { return kstAddDays(todayKST(), -(STOCK_LOG_KEEP_DAYS - 1)); }
+
 // ★ v173: 정리 기준을 '납품 날짜(date)'가 아니라 '기록된 시각(at, KST)'으로 한다.
 //   예전엔 2일 넘은 날짜로 납품을 등록하면 그 이력이 만들자마자 지워졌는데, 재고 수량 보정(normStock)은
 //   '가장 최근 이력의 after'를 기준으로 하므로 방금 차감한 수량이 다음 동기화 때 원래대로 되돌아갔다.
 //   이력은 기록 순서(at)대로 오래된 것부터 지워야 '가장 최근 이력'이 항상 남는다.
 function _trimLogByDate(log) {
     if (!Array.isArray(log)) return [];
-    const yesterday = kstAddDays(todayKST(), -1);  // 어제 ~ 오늘만 유지
+    const minDate = stockLogMinDate();  // 최근 STOCK_LOG_KEEP_DAYS일(오늘 포함)만 유지
     return log.filter(l => {
         const d = (l.at ? kstDateOfIso(l.at) : '') || l.date || null;
-        return d && d >= yesterday;
+        return d && d >= minDate;
     });
 }
 

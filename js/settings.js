@@ -84,7 +84,7 @@ function trimStockLog() {
     stockItems.forEach(si => {
         if (!Array.isArray(si.log)) return;
         const before = si.log.length;
-        si.log = _trimLogByDate(si.log);  // 어제·오늘 이력만 유지
+        si.log = _trimLogByDate(si.log);  // 최근 7일 이력만 유지
         trimmed += Math.max(0, before - si.log.length);
     });
     saveData();
