@@ -13,7 +13,7 @@
     <meta name="apple-mobile-web-app-title" content="납품관리">
     <link rel="apple-touch-icon" href="./icon-192.png">
     <link rel="manifest" href="./manifest.json">
-    <title>납품 관리 Pro v185</title>
+    <title>납품 관리 Pro v186</title>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js" defer></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js" defer></script>
     <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-app-compat.js" defer></script>
@@ -62,7 +62,7 @@
             <div class="logo-icon">📦</div>
             <div>
                 <div class="logo-text">납품 관리 Pro</div>
-                <div class="logo-sub">v185 · PWA 앱 설치 지원</div>
+                <div class="logo-sub">v186 · PWA 앱 설치 지원</div>
             </div>
         </div>
         <div class="header-btns">
@@ -542,7 +542,7 @@
 
         <!-- 스마트 저장 모드 안내 -->
         <div style="background:var(--surf3);border:1px solid var(--border);border-left:3px solid var(--accent);border-radius:var(--radius-s);padding:10px 13px;margin-bottom:14px;font-size:12px;color:var(--text2);line-height:1.7;">
-            📡 <strong style="color:var(--accent);">Firebase 연결 중</strong>: 로컬엔 최근 3개월 + 재고 이력 어제·오늘만 저장 (용량 최소화)<br>
+            📡 <strong style="color:var(--accent);">Firebase 연결 중</strong>: 로컬엔 최근 3개월 + 재고 이력 최근 7일만 저장 (용량 최소화)<br>
             📴 <strong style="color:var(--text2);">오프라인</strong>: 전체 데이터 로컬 저장 (안전 모드)
         </div>
 
@@ -574,7 +574,7 @@
         <div class="settings-row">
             <div>
                 <div class="settings-label">⚡ 재고 이력 즉시 정리</div>
-                <div class="settings-desc">재고 이력을 어제·오늘만 남기고 이전 이력 삭제 (공간 즉시 확보)</div>
+                <div class="settings-desc">재고 이력을 최근 7일만 남기고 이전 이력 삭제 (공간 즉시 확보)</div>
             </div>
             <button class="btn btn-sm" style="background:var(--orange);color:#fff;border:none;white-space:nowrap;" onclick="trimStockLog()">정리</button>
         </div>
@@ -644,7 +644,7 @@
     <div class="card">
         <div class="card-title">앱 정보</div>
         <div style="font-size:13px;color:var(--text2);line-height:2;margin-bottom:12px;">
-            버전: <strong style="color:var(--accent);">v185</strong> &nbsp;·&nbsp; PWA 앱 설치 지원<br>
+            버전: <strong style="color:var(--accent);">v186</strong> &nbsp;·&nbsp; PWA 앱 설치 지원<br>
             거래처: <span id="infoClients">0</span>개 &nbsp;·&nbsp;
             납품내역: <span id="infoOrders">0</span>건
         </div>
@@ -658,7 +658,11 @@
             <div id="changelogList" style="display:flex;flex-direction:column;gap:6px;">
                 <!-- 현재 버전 -->
                 <div class="changelog-item">
-                    <span class="changelog-ver" style="color:var(--green);">v185</span>
+                    <span class="changelog-ver" style="color:var(--green);">v186</span>
+                    <span class="changelog-desc">재고 이력 보관 기간을 어제·오늘(2일)에서 최근 7일(오늘 포함)로 확대. 이력 정리 기준(STOCK_LOG_KEEP_DAYS = 7)과 함께 재고 탭의 날짜 선택·이전/다음 날짜 버튼의 조회 한계도 오늘-6일까지로 늘렸고(그 이전을 고르면 가장 오래된 날짜로 보정하고 안내), 설정의 "재고 이력 정리"·로컬 저장·안내 문구도 7일 기준으로 맞춤. 7일 보관은 지금부터 쌓이며 이미 정리돼 사라진 이전 이력은 복구되지 않음. 이력이 늘어나는 만큼 재고 데이터를 동기화할 때 올라가는 크기도 커짐(재고 변경 1회당 약 3배 안팎).</span>
+                </div>
+                <div class="changelog-item">
+                    <span class="changelog-ver">v185</span>
                     <span class="changelog-desc">재고 카드 순서 편집 화면 개선 — 편집 중에도 재고 탭의 품목 카드(이전재고·입고·출고·현재재고·입고/출고/이력/수정 버튼)를 원래 모양 그대로 보여줍니다(v184는 간단한 줄 목록으로 바꿔 보여줬음). 길게 눌러 편집 모드를 켜면 눌러서 고른 카드가 테두리로 강조되고, 화면 아래 고정 바(품목 이름 · ⤒ ▲ ▼ ⤓ · 완료)로 이동합니다. 편집 중에는 카드를 누르면 "선택"만 되고 입고·출고·수정 같은 카드 동작은 실행되지 않아 실수로 재고가 바뀌지 않으며, 이동한 카드는 화면 가운데로 따라옵니다. 카드 내용·수량·이력은 바뀌지 않고 순서 값(sortOrder)만 저장됩니다.</span>
                 </div>
                 <div class="changelog-item">
