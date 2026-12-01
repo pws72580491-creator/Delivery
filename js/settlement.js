@@ -358,18 +358,18 @@ function renderSettleTable() {
             <thead><tr>
                 <th>거래처</th>
                 <th class="text-center">건수</th>
-                <th class="text-right">매출</th>
-                <th class="text-right">수금</th>
-                <th class="text-right">미수</th>
+                <th class="text-right">매출<span class="settle-unit">(원)</span></th>
+                <th class="text-right">수금<span class="settle-unit">(원)</span></th>
+                <th class="text-right">미수<span class="settle-unit">(원)</span></th>
             </tr></thead>
             <tbody>
                 ${entries.map(([name,d])=>`
                     <tr onclick="showClientStatement('${escapeAttr(name)}','${escapeAttr(month)}')">
                         <td style="color:var(--accent);font-weight:700;">${highlight(name, q)}</td>
                         <td class="text-center">${d.count}</td>
-                        <td class="text-right">${fmt(d.total)}원</td>
-                        <td class="text-right">${fmt(d.paid)}원</td>
-                        <td class="text-right" style="color:var(--red);font-weight:${d.total-d.paid>0?'700':'400'};">${fmt(d.total-d.paid)}원</td>
+                        <td class="text-right">${fmt(d.total)}</td>
+                        <td class="text-right">${fmt(d.paid)}</td>
+                        <td class="text-right" style="color:var(--red);font-weight:${d.total-d.paid>0?'700':'400'};">${fmt(d.total-d.paid)}</td>
                     </tr>`).join('')}
             </tbody>
         </table>
