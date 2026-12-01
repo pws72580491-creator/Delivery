@@ -1413,7 +1413,8 @@ button, a, input, select, textarea,
     font-size: 11px; font-weight: 700; color: var(--text2);
     letter-spacing: 1px; text-transform: uppercase; margin-bottom: 12px;
 }
-.bar-chart { display: flex; align-items: flex-end; gap: 6px; height: 90px; }
+/* ★ v187: 막대(최대 80px) + 금액 글자 + 월 글자 + 간격 ≈ 112px인데 높이가 90px로 고정돼, 가장 높은 막대의 금액 글자(66.8M 등)가 위의 제목과 겹쳤음 */
+.bar-chart { display: flex; align-items: flex-end; gap: 6px; height: 118px; }
 .bar-col { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 4px; }
 .bar-fill {
     width: 100%; border-radius: 4px 4px 0 0;
@@ -2141,13 +2142,27 @@ button, a, input, select, textarea,
 #stockList > .eg-ro-bar { grid-column:1 / -1; }
 
 /* ═════ ★ v184: 거래처별 정산 목록 — 새 창 ═════ */
+/* ★ v187: 새 창을 화면 높이 안에 맞춘다 — 제목·검색·'닫기'는 고정, 표만 안에서 스크롤(예전엔 창이 화면보다 커서 아래가 잘렸음) */
+.settle-list-sheet {
+    display:flex; flex-direction:column; overflow:hidden;
+    max-height:calc(100vh - 24px); max-height:calc(100dvh - 24px);
+    padding:18px 12px calc(14px + env(safe-area-inset-bottom, 0px));
+}
+.settle-list-sheet .modal-handle { margin-bottom:12px; flex:0 0 auto; }
+.settle-list-sheet .modal-title, .settle-list-sheet .form-input, .settle-list-sheet > .btn { flex:0 0 auto; }
+.settle-list-sheet .modal-title { padding:0 6px; }
+#settleModalBody { flex:1 1 auto; min-height:0; overflow:auto; -webkit-overflow-scrolling:touch; overscroll-behavior:contain; }
+#settleModalBody > p { padding:0 4px; }
 #settleModalBody .settle-table-wrap {
-    overflow:auto; max-height:62vh; -webkit-overflow-scrolling:touch; overscroll-behavior:contain;
+    overflow:visible; max-height:none;
     border:1.5px solid var(--border); border-radius:var(--radius-s);
 }
-#settleModalBody .settle-table { min-width:0; width:100%; border-collapse:separate; border-spacing:0; font-size:12.5px; }
+.settle-unit { font-size:9.5px; font-weight:600; opacity:.7; margin-left:1px; }
+#settleModalBody .settle-table { min-width:0; width:100%; border-collapse:separate; border-spacing:0; font-size:11.5px; }
 #settleModalBody .settle-table col { width:auto !important; min-width:0 !important; max-width:none !important; }
-#settleModalBody .settle-table th, #settleModalBody .settle-table td { padding:9px 6px; border-left:none; border-right:none; border-top:none; }
+#settleModalBody .settle-table th, #settleModalBody .settle-table td { padding:9px 3px; border-left:none; border-right:none; border-top:none; }
+#settleModalBody .settle-table th { white-space:nowrap; font-size:10.5px; }
 #settleModalBody .settle-table thead th { position:sticky; top:0; z-index:4; background:var(--surf3); box-shadow:0 2px 4px -1px rgba(0,0,0,.12); letter-spacing:0; }
-#settleModalBody .settle-table td:first-child { word-break:keep-all; line-height:1.3; min-width:64px; }
+#settleModalBody .settle-table td:first-child { font-size:12.5px; word-break:break-all; line-height:1.3; min-width:44px; padding-left:6px; }
+#settleModalBody .settle-table th:first-child { padding-left:6px; }
 #settleModalBody .settle-table td.text-right, #settleModalBody .settle-table th.text-right { white-space:nowrap; }

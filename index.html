@@ -13,7 +13,7 @@
     <meta name="apple-mobile-web-app-title" content="납품관리">
     <link rel="apple-touch-icon" href="./icon-192.png">
     <link rel="manifest" href="./manifest.json">
-    <title>납품 관리 Pro v186</title>
+    <title>납품 관리 Pro v187</title>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js" defer></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js" defer></script>
     <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-app-compat.js" defer></script>
@@ -62,7 +62,7 @@
             <div class="logo-icon">📦</div>
             <div>
                 <div class="logo-text">납품 관리 Pro</div>
-                <div class="logo-sub">v186 · PWA 앱 설치 지원</div>
+                <div class="logo-sub">v187 · PWA 앱 설치 지원</div>
             </div>
         </div>
         <div class="header-btns">
@@ -644,7 +644,7 @@
     <div class="card">
         <div class="card-title">앱 정보</div>
         <div style="font-size:13px;color:var(--text2);line-height:2;margin-bottom:12px;">
-            버전: <strong style="color:var(--accent);">v186</strong> &nbsp;·&nbsp; PWA 앱 설치 지원<br>
+            버전: <strong style="color:var(--accent);">v187</strong> &nbsp;·&nbsp; PWA 앱 설치 지원<br>
             거래처: <span id="infoClients">0</span>개 &nbsp;·&nbsp;
             납품내역: <span id="infoOrders">0</span>건
         </div>
@@ -658,7 +658,11 @@
             <div id="changelogList" style="display:flex;flex-direction:column;gap:6px;">
                 <!-- 현재 버전 -->
                 <div class="changelog-item">
-                    <span class="changelog-ver" style="color:var(--green);">v186</span>
+                    <span class="changelog-ver" style="color:var(--green);">v187</span>
+                    <span class="changelog-desc">정산 탭 화면 잘림 수정. ① 거래처별 정산 새 창: 폰 화면(폭 360px 안팎)에서 표가 창보다 넓어 미수 열의 숫자가 오른쪽에서 잘리고, 창이 화면 높이보다 커서 아래쪽 "닫기" 버튼이 가려지던 문제 수정 — 창을 화면 높이 안에 맞추고(제목·검색·닫기는 고정, 표만 안에서 스크롤, 맨 아래 행까지 닫기 위에서 확인 가능), 숫자 뒤의 "원"을 빼고 머리글에 (원)으로 표시해 열 폭을 줄였으며(8자리 금액 12,345,678도 한 화면에 들어감) 거래처 이름은 글자 단위로 줄바꿈. 320/360/414px 폭 모두에서 5개 열(거래처·건수·매출·수금·미수)이 가로 스크롤 없이 보이고 닫기 버튼이 화면 안에 들어옴. ② 정산 탭 "최근 6개월 매출" 차트: 가장 높은 막대의 금액 글자(66.8M 등)가 위의 제목과 겹치던 문제 수정(차트 높이가 90px로 고정돼 있어 막대 열 높이 약 112px이 넘쳤음 → 118px).</span>
+                </div>
+                <div class="changelog-item">
+                    <span class="changelog-ver">v186</span>
                     <span class="changelog-desc">재고 이력 보관 기간을 어제·오늘(2일)에서 최근 7일(오늘 포함)로 확대. 이력 정리 기준(STOCK_LOG_KEEP_DAYS = 7)과 함께 재고 탭의 날짜 선택·이전/다음 날짜 버튼의 조회 한계도 오늘-6일까지로 늘렸고(그 이전을 고르면 가장 오래된 날짜로 보정하고 안내), 설정의 "재고 이력 정리"·로컬 저장·안내 문구도 7일 기준으로 맞춤. 7일 보관은 지금부터 쌓이며 이미 정리돼 사라진 이전 이력은 복구되지 않음. 이력이 늘어나는 만큼 재고 데이터를 동기화할 때 올라가는 크기도 커짐(재고 변경 1회당 약 3배 안팎).</span>
                 </div>
                 <div class="changelog-item">
