@@ -209,7 +209,7 @@ let _modalHistoryPushed = false;
 
 const _MODAL_IDS = [
     'payEditModal','partialPayModal',
-    'firebaseModal','detailModal','statementModal','settleListModal',
+    'firebaseModal','detailModal','statementModal','settleListModal','dailyReportModal',
     'clientEditModal','orderEditModal',
     'stockEditModal','stockAdjModal','stockLogModal',
     'bulkPayPopup','deliveryConfirmPopup',
@@ -270,7 +270,7 @@ window.addEventListener('popstate', () => {
 // 모달 외부 클릭 닫기 + 드롭다운 외부 클릭 닫기 (통합 핸들러)
 document.addEventListener('click', e => {
     // 모달 오버레이 직접 클릭 시 닫기
-    ['firebaseModal','detailModal','statementModal','settleListModal','partialPayModal','payEditModal','clientEditModal','orderEditModal','stockEditModal','stockAdjModal','stockLogModal'].forEach(id => {
+    ['firebaseModal','detailModal','statementModal','settleListModal','dailyReportModal','partialPayModal','payEditModal','clientEditModal','orderEditModal','stockEditModal','stockAdjModal','stockLogModal'].forEach(id => {
         const el = document.getElementById(id);
         if (el && e.target === el) closeModal(id);
     });
