@@ -13,7 +13,7 @@
     <meta name="apple-mobile-web-app-title" content="납품관리">
     <link rel="apple-touch-icon" href="./icon-192.png">
     <link rel="manifest" href="./manifest.json">
-    <title>납품 관리 Pro v187</title>
+    <title>납품 관리 Pro v188</title>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js" defer></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js" defer></script>
     <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-app-compat.js" defer></script>
@@ -62,7 +62,7 @@
             <div class="logo-icon">📦</div>
             <div>
                 <div class="logo-text">납품 관리 Pro</div>
-                <div class="logo-sub">v187 · PWA 앱 설치 지원</div>
+                <div class="logo-sub">v188 · PWA 앱 설치 지원</div>
             </div>
         </div>
         <div class="header-btns">
@@ -283,6 +283,8 @@
             <button class="stock-date-today-btn" onclick="histDateNav(1)" style="padding:7px 11px;">▶</button>
             <button class="stock-date-today-btn" onclick="histDateNavToday()">오늘</button>
         </div>
+        <!-- ★ v188: 일보(품목 × 거래처) 엑셀 -->
+        <button class="btn btn-ghost btn-full" onclick="openDailyReportModal()" style="margin-bottom:10px;font-size:13px;padding:9px 12px;">📄 일보 Excel <span style="font-size:11px;color:var(--text2);font-weight:600;">· 선택한 날짜 납품을 품목×거래처 양식으로</span></button>
         <div style="display:flex;gap:5px;margin-bottom:10px;flex-wrap:nowrap;">
             <button class="chip hist-period active" data-p="today"     onclick="setHistPeriod('today',this)" style="padding:7px 10px;flex:1;text-align:center;">오늘</button>
             <button class="chip hist-period" data-p="week"      onclick="setHistPeriod('week',this)" style="padding:7px 10px;flex:1;text-align:center;">이번주</button>
@@ -644,7 +646,7 @@
     <div class="card">
         <div class="card-title">앱 정보</div>
         <div style="font-size:13px;color:var(--text2);line-height:2;margin-bottom:12px;">
-            버전: <strong style="color:var(--accent);">v187</strong> &nbsp;·&nbsp; PWA 앱 설치 지원<br>
+            버전: <strong style="color:var(--accent);">v188</strong> &nbsp;·&nbsp; PWA 앱 설치 지원<br>
             거래처: <span id="infoClients">0</span>개 &nbsp;·&nbsp;
             납품내역: <span id="infoOrders">0</span>건
         </div>
@@ -658,7 +660,11 @@
             <div id="changelogList" style="display:flex;flex-direction:column;gap:6px;">
                 <!-- 현재 버전 -->
                 <div class="changelog-item">
-                    <span class="changelog-ver" style="color:var(--green);">v187</span>
+                    <span class="changelog-ver" style="color:var(--green);">v188</span>
+                    <span class="changelog-desc">📄 일보 Excel 추가 — 내역 탭의 날짜 이동 바 아래 "일보 Excel" 버튼으로, 선택한 날짜의 납품을 수기 일보 용지와 같은 양식(세로=품목, 가로=거래처)의 엑셀 파일로 만듭니다. 품목 줄은 재고 탭 카드 순서(달걀 구역 → 기타)대로 묶음 사이에 빈 줄을 넣고, 거래처 칸은 납품 입력 순서 또는 가나다순, 한 장에 17곳(12/15/20곳 선택)씩 넘치면 다음 장으로 이어지며, 맨 왼쪽에 전일 재고·신규(입고), 첫 장 오른쪽에 총·판매·재고(엑셀 수식이라 숫자를 고치면 자동 계산), 아래에 거래처별 금액과 메모 칸이 들어갑니다. 타인거래·남이 대납한 전표는 제외하고 내가 대납한 공유 전표는 포함, 재고에 없는 품목이 납품됐으면 아래에 덧붙이고, 반품은 빨간 음수로 표시합니다. 재고 이력은 최근 7일만 보관되어 그보다 오래된 날짜는 재고·신규 칸이 빈칸입니다. 납품이 없는 날짜는 빈 양식으로 만들어져 손으로 쓰는 용도로도 쓸 수 있습니다. A4 가로 인쇄용으로 장마다 쪽이 나뉩니다. (서식이 있는 엑셀을 앱 안에서 직접 만들어 외부 라이브러리·인터넷이 필요 없음)</span>
+                </div>
+                <div class="changelog-item">
+                    <span class="changelog-ver">v187</span>
                     <span class="changelog-desc">정산 탭 화면 잘림 수정. ① 거래처별 정산 새 창: 폰 화면(폭 360px 안팎)에서 표가 창보다 넓어 미수 열의 숫자가 오른쪽에서 잘리고, 창이 화면 높이보다 커서 아래쪽 "닫기" 버튼이 가려지던 문제 수정 — 창을 화면 높이 안에 맞추고(제목·검색·닫기는 고정, 표만 안에서 스크롤, 맨 아래 행까지 닫기 위에서 확인 가능), 숫자 뒤의 "원"을 빼고 머리글에 (원)으로 표시해 열 폭을 줄였으며(8자리 금액 12,345,678도 한 화면에 들어감) 거래처 이름은 글자 단위로 줄바꿈. 320/360/414px 폭 모두에서 5개 열(거래처·건수·매출·수금·미수)이 가로 스크롤 없이 보이고 닫기 버튼이 화면 안에 들어옴. ② 정산 탭 "최근 6개월 매출" 차트: 가장 높은 막대의 금액 글자(66.8M 등)가 위의 제목과 겹치던 문제 수정(차트 높이가 90px로 고정돼 있어 막대 열 높이 약 112px이 넘쳤음 → 118px).</span>
                 </div>
                 <div class="changelog-item">
@@ -1720,6 +1726,31 @@
     <input type="hidden" id="qpOrderId">
 </div>
 
+<!-- ★ v188: 일보 Excel 만들기 -->
+<div class="modal-overlay" id="dailyReportModal">
+    <div class="modal-sheet">
+        <div class="modal-handle"></div>
+        <div class="modal-title">📄 일보 Excel 만들기</div>
+        <div style="font-size:12px;color:var(--text2);line-height:1.6;margin:-8px 0 14px;">세로는 품목, 가로는 거래처인 수기 일보 양식으로 그날 납품 내역을 채워 엑셀로 만듭니다. (타인거래·남이 대납한 전표는 제외)</div>
+        <label style="font-size:12px;font-weight:700;color:var(--text2);">날짜</label>
+        <input type="date" class="form-input" id="drDate" onchange="onDailyReportChange()" style="margin:4px 0 12px;">
+        <label style="font-size:12px;font-weight:700;color:var(--text2);">거래처 칸 순서</label>
+        <select class="form-input" id="drSort" onchange="onDailyReportChange()" style="margin:4px 0 12px;">
+            <option value="entry">납품 입력한 순서</option>
+            <option value="name">가나다순</option>
+        </select>
+        <label style="font-size:12px;font-weight:700;color:var(--text2);">한 장에 넣을 거래처 수</label>
+        <select class="form-input" id="drPerPage" onchange="onDailyReportChange()" style="margin:4px 0 12px;">
+            <option value="12">12곳</option><option value="15">15곳</option><option value="17" selected>17곳 (기본 · 종이 일보와 같음)</option><option value="20">20곳</option>
+        </select>
+        <label style="display:flex;align-items:center;gap:8px;font-size:13px;margin-bottom:8px;"><input type="checkbox" id="drStock" checked onchange="onDailyReportChange()"> 재고 칸 포함 (전일 재고 · 신규 입고 · 총 · 판매 · 재고)</label>
+        <label style="display:flex;align-items:center;gap:8px;font-size:13px;margin-bottom:12px;"><input type="checkbox" id="drHideEmpty" onchange="onDailyReportChange()"> 납품·입고가 없고 재고도 0인 품목은 숨기기</label>
+        <div id="drPreview" style="font-size:12.5px;line-height:1.6;background:var(--surf3);border:1.5px solid var(--border);border-radius:var(--radius-s);padding:10px 12px;margin-bottom:14px;"></div>
+        <button class="btn btn-success btn-full" onclick="makeDailyReportExcel()" style="margin-bottom:8px;">📄 엑셀 만들기</button>
+        <button class="btn btn-ghost btn-full" onclick="closeModal('dailyReportModal')">닫기</button>
+    </div>
+</div>
+
 <!-- ★ v184: 거래처별 정산 목록 (새 창) — 거래처를 누르면 명세서가 이 창 위에 열리고, 닫으면 이 목록으로 돌아옴 -->
 <div class="modal-overlay" id="settleListModal">
     <div class="modal-sheet settle-list-sheet">
@@ -1995,6 +2026,7 @@
 <script src="./js/form.js"></script>
 <script src="./js/history.js"></script>
 <script src="./js/settlement.js"></script>
+<script src="./js/daily-report.js"></script>
 <script src="./js/dashboard.js"></script>
 <script src="./js/stock.js"></script>
 <script src="./js/backup.js"></script>
