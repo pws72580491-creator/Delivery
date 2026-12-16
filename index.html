@@ -13,7 +13,7 @@
     <meta name="apple-mobile-web-app-title" content="납품관리">
     <link rel="apple-touch-icon" href="./icon-192.png">
     <link rel="manifest" href="./manifest.json">
-    <title>납품 관리 Pro v188</title>
+    <title>납품 관리 Pro v190</title>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js" defer></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js" defer></script>
     <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-app-compat.js" defer></script>
@@ -62,7 +62,7 @@
             <div class="logo-icon">📦</div>
             <div>
                 <div class="logo-text">납품 관리 Pro</div>
-                <div class="logo-sub">v188 · PWA 앱 설치 지원</div>
+                <div class="logo-sub">v190 · PWA 앱 설치 지원</div>
             </div>
         </div>
         <div class="header-btns">
@@ -305,6 +305,7 @@
                     <button class="chip active" data-f="all"    onclick="setHistPayFilter('all',this)">전체</button>
                     <button class="chip" data-f="unpaid" onclick="setHistPayFilter('unpaid',this)">미수금만</button>
                     <button class="chip" data-f="paid"   onclick="setHistPayFilter('paid',this)">완납만</button>
+            <button class="chip" data-f="return" onclick="setHistPayFilter('return',this)">↩ 반품만</button>
                 </div>
                 <div class="sort-btn-group" style="margin-top:0;">
                     <button class="sort-btn active" id="histSortDate"   onclick="setHistSort('date',this)">날짜순</button>
@@ -646,7 +647,7 @@
     <div class="card">
         <div class="card-title">앱 정보</div>
         <div style="font-size:13px;color:var(--text2);line-height:2;margin-bottom:12px;">
-            버전: <strong style="color:var(--accent);">v188</strong> &nbsp;·&nbsp; PWA 앱 설치 지원<br>
+            버전: <strong style="color:var(--accent);">v190</strong> &nbsp;·&nbsp; PWA 앱 설치 지원<br>
             거래처: <span id="infoClients">0</span>개 &nbsp;·&nbsp;
             납품내역: <span id="infoOrders">0</span>건
         </div>
@@ -660,7 +661,15 @@
             <div id="changelogList" style="display:flex;flex-direction:column;gap:6px;">
                 <!-- 현재 버전 -->
                 <div class="changelog-item">
-                    <span class="changelog-ver" style="color:var(--green);">v188</span>
+                    <span class="changelog-ver" style="color:var(--green);">v190</span>
+                    <span class="changelog-desc">반품/회수 기능 보완 3가지. ① 재고 반영 선택 — 납품 확정 창에서 "반품/회수"를 켜면 나오는 상자에서 "회수한 물건을 재고에 다시 입고"를 끄면 재고는 그대로 두고 금액만 차감합니다(파손·폐기 등 판매할 수 없는 물건). 사유를 "파손·품질 불량"·"유통기한"으로 고르면 자동으로 꺼지며 다시 켤 수 있습니다. 재고에 입고하지 않은 회수는 삭제할 때 재고 확인을 묻지 않고, 🔄 재고 재계산에서도 제외되며, 일보 Excel의 재고 수식도 맞게 계산됩니다. ② 회수 사유·원 납품 전표·메모 — 사유(파손·품질 불량 / 유통기한 / 오배송·주문 착오 / 단순 변심 / 기타), 같은 거래처의 최근 90일 납품 중 원 납품 전표(선택), 메모를 남길 수 있고 내역 카드·상세 창에 "사유 · 재고 미반영 · 원 납품 날짜(품목·금액)"로 표시되며 엑셀 내보내기에 회수사유·재고반영·원납품일 열이 추가됩니다. 수정 창에서 재고 입고 여부와 사유를 나중에 바꿀 수 있고, 바꾸면 이 전표 수량만큼 재고를 더하거나 빼서 맞춥니다(이력 "회수 재고반영 변경"). ③ 내역 탭 필터에 "↩ 반품만" 추가.</span>
+                </div>
+                <div class="changelog-item">
+                    <span class="changelog-ver">v189</span>
+                    <span class="changelog-desc">반품/회수 처리 점검 — ① 결제 처리 전의 반품/회수 전표가 미수 계산에서 "수금 −금액"으로 잡혀 회수한 금액이 미수에서 빠지지 않고 오히려 미수가 늘어나 보이던 문제 수정(예: 납품 70,000 − 회수 14,000인데 정산·명세서·내역 요약이 미수/청구 70,000으로 표시 → 56,000). 정산 탭의 총계·거래처 표, 거래명세표(화면·이미지·문자)의 청구 금액, 내역 탭 요약의 수금/미수, 대시보드, 엑셀 집계에 모두 반영되며, 입금·전체 완납·완납 취소 흐름과 수정/삭제 때의 재고 입고·차감은 기존대로 정상 동작을 확인. ② 대시보드 "미수금(누적)"을 아래 "미수금 현황" 목록과 같은 기준(거래처별 합산, 회수가 더 큰 거래처의 차감 여력은 다른 거래처 미수를 깎지 않음)으로 계산. ③ 일보 Excel에서 반품/회수가 신규(입고)와 거래처 칸의 음수 판매에 이중으로 반영돼 재고 수식 결과가 실제 재고와 어긋나던 문제 수정(회수로 들어온 입고는 신규에서 제외).</span>
+                </div>
+                <div class="changelog-item">
+                    <span class="changelog-ver">v188</span>
                     <span class="changelog-desc">📄 일보 Excel 추가 — 내역 탭의 날짜 이동 바 아래 "일보 Excel" 버튼으로, 선택한 날짜의 납품을 수기 일보 용지와 같은 양식(세로=품목, 가로=거래처)의 엑셀 파일로 만듭니다. 품목 줄은 재고 탭 카드 순서(달걀 구역 → 기타)대로 묶음 사이에 빈 줄을 넣고, 거래처 칸은 납품 입력 순서 또는 가나다순, 한 장에 17곳(12/15/20곳 선택)씩 넘치면 다음 장으로 이어지며, 맨 왼쪽에 전일 재고·신규(입고), 첫 장 오른쪽에 총·판매·재고(엑셀 수식이라 숫자를 고치면 자동 계산), 아래에 거래처별 금액과 메모 칸이 들어갑니다. 타인거래·남이 대납한 전표는 제외하고 내가 대납한 공유 전표는 포함, 재고에 없는 품목이 납품됐으면 아래에 덧붙이고, 반품은 빨간 음수로 표시합니다. 재고 이력은 최근 7일만 보관되어 그보다 오래된 날짜는 재고·신규 칸이 빈칸입니다. 납품이 없는 날짜는 빈 양식으로 만들어져 손으로 쓰는 용도로도 쓸 수 있습니다. A4 가로 인쇄용으로 장마다 쪽이 나뉩니다. (서식이 있는 엑셀을 앱 안에서 직접 만들어 외부 라이브러리·인터넷이 필요 없음)</span>
                 </div>
                 <div class="changelog-item">
@@ -1239,6 +1248,16 @@
         transition:all .18s;">
         ↩ 반품/회수 (재고 입고 + 금액 차감)
     </button>
+    <!-- ★ v190: 반품/회수 옵션 (반품/회수 ON일 때만 표시) -->
+    <div id="deliveryReturnOptions" style="display:none;margin-bottom:10px;padding:12px 14px;border:1.5px solid rgba(229,57,53,.35);border-radius:var(--radius-s);background:rgba(229,57,53,.06);">
+        <label style="display:flex;align-items:center;gap:8px;font-size:13px;font-weight:700;cursor:pointer;">
+            <input type="checkbox" id="deliveryReturnStock" checked> 회수한 물건을 재고에 다시 입고
+        </label>
+        <div style="font-size:11px;color:var(--text2);line-height:1.5;margin:3px 0 10px 26px;">끄면 파손·폐기 등 판매할 수 없는 물건 — 재고는 바뀌지 않고 금액만 차감됩니다.</div>
+        <select class="form-input" id="deliveryReturnReason" onchange="onDeliveryReturnReasonChange()" style="margin-bottom:8px;"></select>
+        <select class="form-input" id="deliveryReturnOf" style="margin-bottom:8px;"></select>
+        <input type="text" class="form-input" id="deliveryReturnNote" placeholder="메모 (선택)" autocomplete="off">
+    </div>
     <div style="display:flex;gap:10px;">
         <button onclick="closeDeliveryConfirm()" style="
             flex:1; padding:16px; border-radius:var(--radius-s);
@@ -1953,6 +1972,15 @@
                     background:var(--dim-fill); transition:transform .2s, background .2s;">
                 </div>
             </div>
+        </div>
+        <!-- ★ v190: 반품/회수 전표일 때만 표시 -->
+        <div id="oeditReturnWrap" style="display:none;margin-bottom:14px;padding:12px 14px;border:1.5px solid rgba(229,57,53,.35);border-radius:var(--radius-s);background:rgba(229,57,53,.06);">
+            <label style="display:flex;align-items:center;gap:8px;font-size:13px;font-weight:700;cursor:pointer;">
+                <input type="checkbox" id="oeditReturnStock" checked> 회수한 물건을 재고에 입고함
+            </label>
+            <div style="font-size:11px;color:var(--text2);line-height:1.5;margin:3px 0 10px 26px;">바꾸면 이 전표 수량만큼 재고를 더하거나 빼서 맞춥니다.</div>
+            <select class="form-input" id="oeditReturnReason"></select>
+            <div id="oeditReturnOfInfo" style="display:none;font-size:12px;color:var(--text2);margin-top:8px;"></div>
         </div>
         <div style="display:flex;gap:8px;">
             <button class="btn btn-ghost"   style="flex:1;" onclick="closeModal('orderEditModal')">취소</button>
