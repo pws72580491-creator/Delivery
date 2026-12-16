@@ -199,7 +199,14 @@ function fmt(n) {
 // 전표의 실제 수령액 반환 (할인 완납 시 paidAmount = 실수령액, total - discount)
 // 완납이어도 할인이 있으면 paidAmount를 우선 사용
 function _actualPaid(o) {
-    if (!o.isPaid) return Math.min(o.total, o.paidAmount || 0);
+    if (!o.isPaid) {
+        // ★ v189: 반품/회수 전표(total<0)가 결제 처리 전이면 수금은 0이다.
+        //   예전엔 Math.min(total, 0) = total(음수)이 되어 '수금 −X'로 집계됐고, 그 결과 미수 = 매출 − 수금 이
+        //   회수 금액만큼 오히려 늘어나(납품 70,000 − 회수 14,000인데 미수 70,000으로 표시) 회수가 미수에서 차감되지 않았다.
+        //   (회수 금액은 이미 매출·미수에 음수로 들어가 있으므로 여기서 또 빼면 이중 반영)
+        if (o.total < 0) return Math.max(o.total, Math.min(0, o.paidAmount || 0));
+        return Math.min(o.total, o.paidAmount || 0);
+    }
     // 할인 완납: paidAmount = 실수령액 (total보다 작음)
     if (o.discount > 0 && o.paidAmount != null) return o.paidAmount;
     return o.total;
@@ -507,6 +514,30 @@ let _workspaceHandler = null;  // workspaceRef value 핸들러
 let _initialLoadDone = false;  // 전역 선언 — _fbValueHandler에서 접근 가능
 const SESSION_ID = Math.random().toString(36).slice(2);
 let lastHash = { clients:'', orders:'', prices:'', stock:'' };
+
+// ★ v190: 업로드용 version 증가 + 실패 시 원복 — debouncedSync(storage.js)·flushSync(app.js) 공통.
+//   version은 "마지막으로 본 version보다 항상 크게" 올린다(v180: 기기 시계 차이로 다른 기기가 내 변경을
+//   낡은 데이터로 무시하지 않도록). 반환한 함수를 업로드 실패/중단 시 호출하면 직전 값으로 되돌아가고,
+//   실패한 시도의 version이 남아 다른 기기의 정상 변경이 무시되는 일을 막는다(v164).
+function _bumpWsVersion(updates) {
+    updates.version = Math.max(Date.now(), (parseInt(localStorage.getItem('ws_version') || '0', 10) || 0) + 1);
+    const prevVer = localStorage.getItem('ws_version');
+    localStorage.setItem('ws_version', String(updates.version));
+    return () => {
+        if (localStorage.getItem('ws_version') !== String(updates.version)) return; // 그 사이 다른 업로드가 갱신했으면 건드리지 않음
+        if (prevVer === null) localStorage.removeItem('ws_version'); else localStorage.setItem('ws_version', prevVer);
+    };
+}
+
+// ★ v190: 업로드 실패/중단 시 lastHash 되돌리기 — 다음 saveData/동기화가 같은 변경을 다시 올리게 한다.
+//   debouncedSync·flushSync 공통 (updates에 담긴 항목만 되돌린다).
+function _rollbackSyncHashes(updates, ordersChanged) {
+    if (updates.clients)    lastHash.clients = '';
+    if (ordersChanged)      lastHash.orders  = '';
+    if (updates.prices)     lastHash.prices  = '';
+    if (updates.stockItems) lastHash.stock   = '';
+}
+
 // ★ v164: 백업 저장 위치 — 실시간 리스너 대상(workspaces/{id}) 밖에 둔다. (backup.js, sync.js 공용)
 const BACKUP_NODE_SUFFIX = '__backups';
 
@@ -644,6 +675,24 @@ function _normOrderFromFb(o) {
 }
 
 // ─── Firebase 실시간 리스너 핸들러 (workspaceRef.on('value', ...) 공용) ───
+// ★ v190: 공유 납품·CRM 결제 수신 시 쓰는 orders 개별 merge 공통 헬퍼.
+//   서버 스냅샷을 기준으로 추가/갱신만 하고, 서버에 없는 내 로컬 전표는 건드리지 않는다.
+//   반환값: 실제로 orders가 바뀌었는지 여부
+function _mergeIncomingOrders(incoming) {
+    let changed = false;
+    incoming.forEach(o => {
+        const idx = orders.findIndex(x => x.id === o.id);
+        if (idx < 0) {
+            orders.push(o);
+            changed = true;
+        } else if (dataHash(orders[idx]) !== dataHash(o)) {
+            orders[idx] = o;
+            changed = true;
+        }
+    });
+    return changed;
+}
+
 function _fbValueHandler(snap) {
     try {
         const d = snap.val();
@@ -674,23 +723,8 @@ function _fbValueHandler(snap) {
         if (typeof d.writtenBy === 'string' && d.writtenBy.startsWith('__shared_by__:')) {
             if (d.orders) {
                 const incoming = _orderListFromFb(d.orders);
-                // 서버에서 온 orders map 기준으로 기존 orders를 개별 merge
-                const serverMap = {};
-                incoming.forEach(o => { serverMap[o.id] = o; });
-                let changed = false;
-                // 1) 서버에 있는 항목: 추가 or 갱신
-                incoming.forEach(o => {
-                    const idx = orders.findIndex(x => x.id === o.id);
-                    if (idx < 0) {
-                        orders.push(o);
-                        changed = true;
-                    } else if (dataHash(orders[idx]) !== dataHash(o)) {
-                        orders[idx] = o;
-                        changed = true;
-                    }
-                });
-                // 2) 로컬에는 있지만 서버 스냅샷에 없는 항목은 건드리지 않음
-                //    (공유 납품 writtenBy이므로 내 로컬 전표 삭제 위험 차단)
+                // 서버에서 온 orders map 기준으로 기존 orders를 개별 merge (★ v190: 공통 헬퍼)
+                const changed = _mergeIncomingOrders(incoming);
                 if (changed) {
                     // ★ v164: 아직 올리지 못한 로컬 변경이 있으면 hash를 '동기화됨'으로 덮지 않는다(다음 업로드 판정 유지)
                     const _pend = _dirtyOrders.size || _deletedOrders.size;
@@ -710,17 +744,8 @@ function _fbValueHandler(snap) {
         if (d.writtenBy === 'CRM_EXTERNAL') {
             if (d.orders) {
                 const incoming = _orderListFromFb(d.orders);
-                let changed = false;
-                incoming.forEach(o => {
-                    const idx = orders.findIndex(x => x.id === o.id);
-                    if (idx < 0) {
-                        orders.push(o);
-                        changed = true;
-                    } else if (dataHash(orders[idx]) !== dataHash(o)) {
-                        orders[idx] = o;
-                        changed = true;
-                    }
-                });
+                // ★ v190: 공유 납품 경로와 같은 merge 헬퍼를 쓴다 (로컬에만 있는 항목은 건드리지 않음)
+                const changed = _mergeIncomingOrders(incoming);
                 if (changed) {
                     const _pend = _dirtyOrders.size || _deletedOrders.size; // ★ v164 (위와 동일)
                     lastHash.orders = _pend ? '' : dataHash(orders);

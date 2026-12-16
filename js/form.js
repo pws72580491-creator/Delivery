@@ -29,7 +29,7 @@ function recalcStockFromOrders(silent = false) {
     const need = new Map();
     orders.forEach(o => {
         if (o.date !== today) return;
-        if (o.isVoid || o.delegatedBy || !(o.items||[]).length) return;
+        if (o.isVoid || o.delegatedBy || (o.isReturn && o.noStock) || !(o.items||[]).length) return;   // ★ v190: 재고에 입고하지 않은 회수는 제외
         const client = o.clientName || '';
         o.items.forEach(it => {
             const si = findStockByName(it.name);
@@ -526,6 +526,7 @@ function toggleDeliveryReturn() {
     _deliveryIsReturn = !_deliveryIsReturn;
     if (_deliveryIsReturn && _deliveryIsVoid) { _deliveryIsVoid = false; _updateDeliveryVoidToggle(); }
     _updateDeliveryReturnToggle();
+    if (_deliveryIsReturn) _updateDeliveryReturnOptions(true);   // ★ v190: 켜는 순간 선택지를 초기화·채움
     _renderDeliveryConfirmSummary();
 }
 
@@ -559,6 +560,55 @@ function _updateDeliveryReturnToggle() {
         btn.style.color = 'var(--text2)';
         btn.textContent = '↩ 반품/회수 (재고 입고 + 금액 차감)';
     }
+    _updateDeliveryReturnOptions(false);   // ★ v190: 반품/회수 옵션 상자 표시·숨김
+}
+
+// ─── ★ v190: 반품/회수 옵션 — 재고 입고 여부 · 회수 사유 · 원 납품 전표 · 메모 ───
+//   · 재고 입고 여부: 회수한 물건이 파손·유통기한 경과 등으로 팔 수 없으면 끄면 된다(재고는 그대로, 금액만 차감).
+//   · 사유를 '파손·품질 불량' 또는 '유통기한'으로 고르면 재고 입고를 자동으로 끈다(다시 켤 수 있음).
+//   · 원 납품 전표: 같은 거래처의 최근 90일 납품 중에서 고를 수 있다(선택).
+const RETURN_REASONS = ['파손·품질 불량', '유통기한', '오배송·주문 착오', '단순 변심', '기타'];
+const _RETURN_REASONS_NO_STOCK = ['파손·품질 불량', '유통기한'];
+
+function _deliveryClientNameForReturn() {
+    const raw = document.getElementById('selectedClientId')?.value || '';
+    if (raw.startsWith('__shared__:')) return raw.split(':').slice(2).join(':');
+    return (clients.find(c => c.id === raw) || {}).name || '';
+}
+
+function _updateDeliveryReturnOptions(reset) {
+    const box = document.getElementById('deliveryReturnOptions');
+    if (!box) return;
+    box.style.display = _deliveryIsReturn ? 'block' : 'none';
+    if (!_deliveryIsReturn || !reset) return;
+    const chk = document.getElementById('deliveryReturnStock'); if (chk) chk.checked = true;
+    const rs  = document.getElementById('deliveryReturnReason');
+    if (rs) rs.innerHTML = '<option value="">회수 사유 (선택)</option>' + RETURN_REASONS.map(r => `<option value="${escapeAttr(r)}">${escapeHtml(r)}</option>`).join('');
+    const nt = document.getElementById('deliveryReturnNote'); if (nt) nt.value = '';
+    // 원 납품 전표 후보: 같은 거래처의 최근 90일 일반 납품
+    const name   = _deliveryClientNameForReturn();
+    const since  = kstAddDays(todayKST(), -90);
+    const mine   = orders.filter(o => !o.delegatedBy);                                                                    // 내 전표(남이 대납한 것 제외)
+    const shared = (typeof _sharedOrdersCache !== 'undefined' ? _sharedOrdersCache : []).filter(o => o._mySharedEntry);  // 내가 대납한 공유 전표
+    const src = [...mine, ...shared]
+        .filter(o => o.clientName === name && !o.isReturn && !o.isVoid)
+        .filter(o => (o.date || '') >= since)
+        .sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.createdAt || '').localeCompare(a.createdAt || ''))
+        .slice(0, 30);
+    const of = document.getElementById('deliveryReturnOf');
+    if (of) {
+        of.innerHTML = '<option value="">원 납품 전표 (선택)</option>' + src.map(o => {
+            const first = (o.items || [])[0] ? o.items[0].name : '';
+            const more  = (o.items || []).length > 1 ? ' 외 ' + (o.items.length - 1) : '';
+            return `<option value="${escapeAttr(o.id)}">${escapeHtml(o.date.slice(5))} · ${escapeHtml(first + more)} · ${fmt(o.total)}원</option>`;
+        }).join('');
+    }
+}
+
+function onDeliveryReturnReasonChange() {
+    const v = document.getElementById('deliveryReturnReason')?.value || '';
+    const chk = document.getElementById('deliveryReturnStock');
+    if (chk && _RETURN_REASONS_NO_STOCK.includes(v)) chk.checked = false;
 }
 
 // (합계 표시는 _renderDeliveryConfirmSummary()에 통합됨)
@@ -589,10 +639,19 @@ async function _submitOrderImpl() {
     const isReturn = !!_deliveryIsReturn;
     const isSharedVirtual = !!client._isSharedVirtual;
     const sharedTargetWsId = client._sharedWsId || null;
+    // ★ v190: 반품/회수 옵션 — 재고 입고 여부 · 사유 · 원 납품 전표 · 메모
+    const _roVal = id => document.getElementById(id);
+    const retNoStock = isReturn && !!_roVal('deliveryReturnStock') && !_roVal('deliveryReturnStock').checked;
+    const retReason  = isReturn ? (_roVal('deliveryReturnReason')?.value || '') : '';
+    const retOfId    = isReturn ? (_roVal('deliveryReturnOf')?.value || '') : '';
+    const retNote    = isReturn ? (_roVal('deliveryReturnNote')?.value || '').trim() : '';
+    let retOfDate = '';
+    if (retOfId) { const f = _findOrderAnywhere(retOfId); if (f) retOfDate = f.order.date || ''; }
 
     // ── 자동 재고 처리 (타인거래면 스킵) — 일반 납품은 차감, 반품/회수는 입고 ──
     // ★ 공유거래처 대납도 내가 직접 상품을 출고하는 거래이므로 내 재고에서 차감한다(타인거래와는 다름)
-    if (stockAutoDeduct && !isVoid) {
+    // ★ v190: 재고에 입고하지 않기로 한 반품/회수(폐기·판매불가)는 재고를 건드리지 않는다
+    if (stockAutoDeduct && !isVoid && !retNoStock) {
         tempGroups.forEach(group => {
             (group.items||[]).forEach(it => {
                 const si = findStockByName(it.name);
@@ -617,11 +676,16 @@ async function _submitOrderImpl() {
         const order = {
             id: _uid(), clientId: isSharedVirtual ? '' : clientIdRaw, clientName: client.name,
             date:group.date, items:itemsForOrder,
-            total, note:'', isPaid:false,
+            total, note: retNote, isPaid:false,
             createdAt:new Date().toISOString()
         };
         if (isVoid) order.isVoid = true;
-        if (isReturn) order.isReturn = true;
+        if (isReturn) {
+            order.isReturn = true;
+            if (retNoStock) order.noStock = true;                 // ★ v190
+            if (retReason)  order.returnReason = retReason;       // ★ v190
+            if (retOfId)    { order.returnOf = retOfId; if (retOfDate) order.returnOfDate = retOfDate; }  // ★ v190
+        }
         // ★ 공유 거래처 대납 표시: A의 Firebase에 저장되지만 B(SESSION_ID)가 납품한 거래
         // → A 앱에서 총매출 집계 시 제외, B 앱에서만 매출로 인식
         if (isSharedVirtual) order.delegatedBy = ((localStorage.getItem('workspaceId') || SESSION_ID) + '').toLowerCase(); // ★ wsId로 저장 (재시작 후에도 동일 식별, sync.js 비교 로직과 대소문자 일치)
@@ -723,7 +787,7 @@ async function _submitOrderImpl() {
         _safeRefresh(
             () => showTab('history'),
             () => setHistPeriod('today', document.querySelector('.chip.hist-period[data-p="today"]')),
-            () => { if (!isSharedVirtual) { toast(isReturn ? '↩ 반품/회수 등록 완료! (재고 입고 처리됨)' : isVoid ? '👤 타인거래로 등록 완료 (재고 차감 제외)' : '✅ 납품 등록 완료!', 'var(--green)'); } }
+            () => { if (!isSharedVirtual) { toast(isReturn ? (retNoStock ? '↩ 반품/회수 등록 완료! (재고에는 반영하지 않음)' : '↩ 반품/회수 등록 완료! (재고 입고 처리됨)') : isVoid ? '👤 타인거래로 등록 완료 (재고 차감 제외)' : '✅ 납품 등록 완료!', 'var(--green)'); } }
         );
         setTimeout(() => showClientStatement(_savedClientName, _savedMonth), 200);
     }, 80);

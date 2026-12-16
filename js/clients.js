@@ -82,17 +82,33 @@ function editClient(id) {
     document.getElementById('mainContent').scrollTop = 0;
 }
 
-async function deleteClient(id) {
+// ★ v190: 거래처 삭제 공통 처리 (확인 문구·삭제·화면 갱신).
+//   wrapEl을 주면 카드 삭제 애니메이션(0.35초) 후 지운다 — 스와이프 삭제와 삭제 버튼이 같은 경로를 쓴다.
+//   실제로 지웠으면 true, 취소/대상 없음이면 false.
+async function _confirmAndDeleteClient(id, wrapEl) {
     const c = clients.find(c => c.id === id);
-    if (!c) return;
+    if (!c) return false;
     const hasOrders = orders.some(o => o.clientId === id);
     const msg = hasOrders
         ? `'${c.name}'은 납품 내역이 있습니다.\n삭제할까요? (납품 내역은 유지됩니다)`
         : `'${c.name}'을 삭제할까요?`;
-    if (!await customConfirm(msg)) return;
-    clients = clients.filter(c => c.id !== id);
-    saveData();
-    _safeRefresh(renderClients, updateInfoCounts, updateNavBadges, () => toast('🗑️ 삭제되었습니다'));
+    if (!await customConfirm(msg)) return false;
+    const _doDelete = () => {
+        clients = clients.filter(c => c.id !== id);
+        saveData();
+        _safeRefresh(renderClients, updateInfoCounts, updateNavBadges, () => toast('🗑️ 삭제되었습니다'));
+    };
+    if (wrapEl) {
+        wrapEl.classList.add('card-deleting');
+        setTimeout(_doDelete, 350);
+    } else {
+        _doDelete();
+    }
+    return true;
+}
+
+async function deleteClient(id) {
+    return _confirmAndDeleteClient(id, null);
 }
 
 function toggleClientList() {
@@ -334,24 +350,6 @@ function initClientSwipe() {
 }
 
 async function deleteClientWithAnim(id, wrapEl) {
-    const c = clients.find(c => c.id === id);
-    if (!c) return;
-    const hasOrders = orders.some(o => o.clientId === id);
-    const msg = hasOrders
-        ? `'${c.name}'은 납품 내역이 있습니다.\n삭제할까요? (납품 내역은 유지됩니다)`
-        : `'${c.name}'을 삭제할까요?`;
-    if (!await customConfirm(msg)) return;
-    if (wrapEl) {
-        wrapEl.classList.add('card-deleting');
-        setTimeout(() => {
-            clients = clients.filter(c => c.id !== id);
-            saveData();
-            _safeRefresh(renderClients, updateInfoCounts, updateNavBadges, () => toast('🗑️ 삭제되었습니다'));
-        }, 350);
-    } else {
-        clients = clients.filter(c => c.id !== id);
-        saveData();
-        _safeRefresh(renderClients, updateInfoCounts, updateNavBadges, () => toast('🗑️ 삭제되었습니다'));
-    }
+    return _confirmAndDeleteClient(id, wrapEl);
 }
 

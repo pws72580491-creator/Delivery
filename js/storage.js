@@ -105,6 +105,10 @@ function _minifyOrder(o) {
     if (o.paidNote)    r.paidNote   = o.paidNote;
     if (o.discount)    r.discount   = o.discount;  // 할인 완납 금액
     if (o.isVoid)      r.isVoid     = true;         // 타인거래
+    if (o.noStock)     r.noStock    = true;         // ★ v190: 회수한 물건을 재고에 입고하지 않은 반품/회수(폐기·판매불가)
+    if (o.returnReason) r.returnReason = o.returnReason; // ★ v190: 회수 사유
+    if (o.returnOf)    r.returnOf   = o.returnOf;       // ★ v190: 원 납품 전표 id
+    if (o.returnOfDate) r.returnOfDate = o.returnOfDate; // ★ v190: 원 납품일(원 전표를 지워도 남음)
     if (o.isReturn)    r.isReturn   = true;         // ★ v164: 반품/회수 전표 (v105~v163은 이 줄이 빠져 저장·동기화 때마다 플래그가 사라졌음)
     if (o.invoiceIssued) r.invoiceIssued = true;    // 계산서 발급 여부 (거래명세표 체크박스)
     if (o.delegatedBy) r.delegatedBy = o.delegatedBy; // 대납자 ID (A 앱에서 매출 제외용)
@@ -126,7 +130,8 @@ function _minifyOrderLocal(o) {
 //   그런 전표는 items를 제외한 필드만 경로별로 갱신한다.
 const _ORDER_FIELD_KEYS = ['clientId','clientName','date','total','isPaid','note','notePriority',
     'paidAmount','paidMethod','paidMethodDetail','paidAt','paidNote','discount','isVoid','isReturn',
-    'invoiceIssued','delegatedBy','crmControlled','createdAt','updatedAt'];
+    'invoiceIssued','delegatedBy','crmControlled','createdAt','updatedAt',
+    'noStock','returnReason','returnOf','returnOfDate'];
 function _putOrderUpdate(updates, o, m) {
     if (o._noItems && !(o.items || []).length) {
         updates[`orders/${o.id}/id`] = m.id;
@@ -363,17 +368,10 @@ async function _debouncedSyncImpl() {
     updates.writtenBy   = SESSION_ID;
     // ★ version: 업로드마다 단조 증가 (로컬 timestamp 기반)
     // _fbValueHandler에서 version이 로컬보다 작으면 서버 수신을 무시해 충돌 방지
-    // ★ v180: 기기 시계가 달라도 다른 기기가 내 변경을 '낡은 데이터'로 무시하지 않도록, 마지막으로 본 version보다 항상 크게 한다.
+    // ★ v180/v190: 기기 시계가 달라도 다른 기기가 내 변경을 '낡은 데이터'로 무시하지 않도록, 마지막으로 본 version보다 항상 크게 한다.
     //   (예전엔 Date.now()만 써서, 시계가 빠른 기기가 쓴 version보다 느린 기기의 version이 작으면 빠른 기기가 느린 기기의 변경을 시계 차이만큼 무시했다)
-    updates.version = Math.max(Date.now(), (parseInt(localStorage.getItem('ws_version') || '0', 10) || 0) + 1);
-    // ★ v164: 업로드가 실패하면 version을 원래대로 되돌림 — 실패한 시도의 version이 남으면
-    //   다른 기기의 정상 변경이 '서버 version이 낮다'며 무시될 수 있었음
-    const _prevVer = localStorage.getItem('ws_version');
-    localStorage.setItem('ws_version', String(updates.version));
-    const _restoreVer = () => {
-        if (localStorage.getItem('ws_version') !== String(updates.version)) return;
-        if (_prevVer === null) localStorage.removeItem('ws_version'); else localStorage.setItem('ws_version', _prevVer);
-    };
+    //   실패 시 원복까지 _bumpWsVersion이 담당 (flushSync와 공통)
+    const _restoreVer = _bumpWsVersion(updates);
     // ★ Problem 3 수정: 업로드 전에 dirty set을 스냅샷으로 복사해 두고
     //   실패 시 해당 id들을 다시 dirty로 복원 → 재시도 시 누락 방지
     const _deltaSnap  = _takeOrderDeltaSnapshot(); // ★ v164
@@ -391,10 +389,7 @@ async function _debouncedSyncImpl() {
     // ★ v117: write 직전 isConnected 재확인 — 소켓이 이미 끊겼으면 즉시 실패 처리
     if (!isConnected) {
         diagLog('⏭ 동기화 종료', '업로드 직전 연결 끊김 감지 → hash 롤백');
-        if (updates.clients)    lastHash.clients = '';
-        if (ordersChanged)      lastHash.orders  = '';
-        if (updates.prices)     lastHash.prices  = '';
-        if (updates.stockItems) lastHash.stock   = '';
+        _rollbackSyncHashes(updates, ordersChanged);
         dirtySnap.forEach(id   => _dirtyOrders.add(id));
         deletedSnap.forEach(id => _deletedOrders.add(id));
         _restoreVer();
@@ -422,10 +417,7 @@ async function _debouncedSyncImpl() {
         .catch(e => {
             diagLog('❌ 동기화 실패', String(e && e.message || e));
             // 실패 시 lastHash 롤백 → 다음 saveData() 때 재시도
-            if (updates.clients)    lastHash.clients = '';
-            if (ordersChanged)      lastHash.orders  = '';
-            if (updates.prices)     lastHash.prices  = '';
-            if (updates.stockItems) lastHash.stock   = '';
+            _rollbackSyncHashes(updates, ordersChanged);
             // ★ Problem 3 수정: 스냅샷된 dirty/deleted id 복원
             dirtySnap.forEach(id   => _dirtyOrders.add(id));
             deletedSnap.forEach(id => _deletedOrders.add(id));

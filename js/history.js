@@ -162,7 +162,7 @@ function renderOrders() {
     const filtered = allOrders.filter(o => {
         const mSearch = matchSearch(o.clientName||'',q) || (o.items||[]).some(i=>matchSearch(i.name,q));
         const mDate   = (!start||o.date>=start) && (!end||o.date<=end);
-        const mPay    = histPayFilter==='all'?true:histPayFilter==='unpaid'?!o.isPaid:o.isPaid;
+        const mPay    = histPayFilter==='all'?true:histPayFilter==='return'?!!o.isReturn:histPayFilter==='unpaid'?!o.isPaid:o.isPaid;   // ★ v190: '↩ 반품만'
         return mSearch && mDate && mPay ;
     });
 
@@ -261,6 +261,11 @@ function renderOrders() {
     const _curMonth = todayKST().slice(0, 7);
 
     // ── 전표 카드 HTML ──
+    // ★ v190: 반품/회수 전표의 부가 정보(사유 · 재고 미반영 · 원 납품)
+    const _retInfoHTML = o => {
+        const parts = _returnInfoParts(o);
+        return parts.length ? `<div class="order-return-info">↩ ${escapeHtml(parts.join(' · '))}</div>` : '';
+    };
     const orderCardHTML = o => {
         const cName = escapeAttr(o.clientName || '');
         const cId   = escapeAttr(o.clientId   || '');
@@ -326,6 +331,7 @@ function renderOrders() {
                 ${badgeHtml}
             </div>
             <div class="order-items">${(o.items||[]).map(i=>`${highlight(i.name,q)} ${escapeHtml(Math.abs(i.qty))}개 × ${fmt(i.price)}원`).join('<br>')}</div>
+            ${_retInfoHTML(o)}
             ${memoBodyHtml}
             <div class="order-bottom"><div class="order-total">${fmt(o.total)}원</div>${monthTotalHtml}</div>
             <div class="order-actions">
@@ -630,6 +636,50 @@ function toggleVoidOrder(id) {
     else           toast(stockAdjusted ? '↩ 내 거래로 변경 — 재고 차감 반영' : '↩ 내 거래로 변경 — 재고는 수동 확인 필요', 'var(--green)');
 }
 
+// ★ v190: 전표 삭제 시 재고 보정 공통 처리 — 공유 대납 삭제·일반 삭제가 같은 로직을 쓴다.
+//   ① _askStockRestoreOnDelete: 확인창을 띄우고 대상 품목을 추림 (취소면 null)
+//   ② _applyStockRestoreOnDelete: 재고에 반영하고 로그를 남김
+//   둘을 나눠 둔 이유: 공유 전표는 A의 Firebase 삭제가 성공한 뒤에만 재고를 건드려야 한다.
+async function _askStockRestoreOnDelete(o, shared) {
+    // 재고에 입고하지 않은 회수(isReturn && noStock)·타인거래는 재고 확인 없음
+    if (!stockAutoDeduct || o.isVoid || (o.isReturn && o.noStock)) return null;
+    const matched = (o.items || []).filter(it => findStockByName(it.name));
+    if (!matched.length) return null;
+    const isReturn = !!o.isReturn;
+    const doRestore = await customConfirm(
+        `자동 재고 차감이 켜져 있습니다.\n\n` +
+        `이 ${shared ? '공유 대납 ' : ''}${isReturn ? '반품/회수' : '납품'} 전표(${o.clientName} · ${o.date})의\n` +
+        `재고를 ${isReturn ? '다시 차감' : '복구'}할까요?\n\n` +
+        matched.map(it => {
+            const q = Number(it.qty) || 0;
+            return `· ${it.name} ${q > 0 ? '+' : ''}${q}${findStockByName(it.name)?.unit || ''}`;
+        }).join('\n'),
+        isReturn ? '재고 차감' : '재고 복구', 'btn-primary'
+    );
+    return doRestore ? { matched, isReturn } : null;
+}
+
+// 실제 재고 반영 — 납품 전표는 수량만큼 복구(+), 반품/회수 전표는 입고했던 수량만큼 다시 차감
+function _applyStockRestoreOnDelete(o, matched, isReturn, shared) {
+    if (!matched || !matched.length) return false;
+    const reasonPrefix = shared
+        ? (isReturn ? '공유대납반품삭제차감(' : '공유대납삭제복구(')
+        : (isReturn ? '반품전표삭제차감(' : '납품삭제복구(');
+    matched.forEach(it => {
+        const si = findStockByName(it.name);
+        if (!si) return;
+        const before = si.qty;
+        si.qty = Math.max(0, before + (Number(it.qty) || 0));
+        (si.log = si.log || []).unshift({
+            type: 'restore', qty: si.qty - before, before, after: si.qty,
+            reason: reasonPrefix + o.clientName + '·' + o.date + ')',
+            date: todayKST(), originalDate: o.date, at: new Date().toISOString()
+        });
+        si.log = _trimLogByDate(si.log);
+    });
+    return true;
+}
+
 async function deleteOrder(id) {
     if (!await customConfirm('전표를 삭제할까요?')) return;
 
@@ -639,39 +689,10 @@ async function deleteOrder(id) {
     if (foundAnywhere.isShared) {
         const o = foundAnywhere.order;
         // ── 자동 재고 보정 (공유 대납 전표 — 내가 대납한 거래이므로 삭제 시 내 재고도 복구) ──
-        let doRestoreShared = false;
-        let matchedItemsShared = [];
-        if (stockAutoDeduct && !o.isVoid) {
-            matchedItemsShared = (o.items||[]).filter(it => findStockByName(it.name));
-            if (matchedItemsShared.length > 0) {
-                const isReturnShared = !!o.isReturn;
-                doRestoreShared = await customConfirm(
-                    `자동 재고 차감이 켜져 있습니다.\n\n` +
-                    `이 공유 대납 ${isReturnShared ? '반품/회수' : '납품'} 전표(${o.clientName} · ${o.date})의\n` +
-                    `재고를 ${isReturnShared ? '다시 차감' : '복구'}할까요?\n\n` +
-                    matchedItemsShared.map(it => {
-                        const q = Number(it.qty)||0;
-                        return `· ${it.name} ${q>0?'+':''}${q}${findStockByName(it.name)?.unit||''}`;
-                    }).join('\n'),
-                    isReturnShared ? '재고 차감' : '재고 복구', 'btn-primary'
-                );
-            }
-        }
+        const askShared = await _askStockRestoreOnDelete(o, true);
         const ok = await _patchSharedOrder(foundAnywhere.sharedWsId, id, null);
         if (ok) {
-            if (doRestoreShared) {
-                matchedItemsShared.forEach(it => {
-                    const si = findStockByName(it.name);
-                    if (!si) return;
-                    const before = si.qty;
-                    si.qty = Math.max(0, before + (Number(it.qty)||0));
-                    (si.log = si.log||[]).unshift({
-                        type:'restore', qty: si.qty-before, before, after:si.qty,
-                        reason:(o.isReturn ? '공유대납반품삭제차감(' : '공유대납삭제복구(')+o.clientName+'·'+o.date+')',
-                        date: todayKST(), originalDate: o.date, at: new Date().toISOString()
-                    });
-                    si.log = _trimLogByDate(si.log);
-                });
+            if (askShared && _applyStockRestoreOnDelete(o, askShared.matched, askShared.isReturn, true)) {
                 saveData(true); // ★ 재고 변경분을 내 로컬/Firebase에 저장
                 _refreshStockIfActive();
                 toast(o.isReturn ? '↩ 재고가 다시 차감되었습니다' : '↩ 재고가 복구되었습니다', 'var(--green)');
@@ -699,37 +720,11 @@ async function deleteOrder(id) {
 
     // ── 자동 재고 보정 (stockAutoDeduct ON이고 타인거래가 아니고 재고에 등록된 품목이 있을 때) ──
     // 일반 납품 삭제 → 차감했던 재고를 복구(+) / 반품·회수 삭제 → 입고했던 재고를 다시 차감(-)
-    if (stockAutoDeduct && !o.isVoid) {
-        const matchedItems = (o.items||[]).filter(it => findStockByName(it.name));
-        if (matchedItems.length > 0) {
-            const isReturn = !!o.isReturn;
-            const doRestore = await customConfirm(
-                `자동 재고 차감이 켜져 있습니다.\n\n` +
-                `이 ${isReturn ? '반품/회수' : '납품'} 전표(${o.clientName} · ${o.date})의\n` +
-                `재고를 ${isReturn ? '다시 차감' : '복구'}할까요?\n\n` +
-                matchedItems.map(it => {
-                    const q = Number(it.qty)||0;
-                    return `· ${it.name} ${q>0?'+':''}${q}${findStockByName(it.name)?.unit||''}`;
-                }).join('\n'),
-                isReturn ? '재고 차감' : '재고 복구', 'btn-primary'
-            );
-            if (doRestore) {
-                matchedItems.forEach(it => {
-                    const si = findStockByName(it.name);
-                    if (!si) return;
-                    const before = si.qty;
-                    si.qty = Math.max(0, before + (Number(it.qty)||0));
-                    (si.log = si.log||[]).unshift({
-                        type:'restore', qty: si.qty-before, before, after:si.qty,
-                        reason:(isReturn ? '반품전표삭제차감(' : '납품삭제복구(')+o.clientName+'·'+o.date+')',
-                        date: todayKST(), originalDate: o.date, at: new Date().toISOString()
-                    });
-                    si.log = _trimLogByDate(si.log);
-                });
-                // 재고 갱신은 아래 공통 처리에서
-                toast(isReturn ? '↩ 재고가 다시 차감되었습니다' : '↩ 재고가 복구되었습니다', 'var(--green)');
-            }
-        }
+    // ★ v190: 공유 대납 삭제와 같은 헬퍼(_askStockRestoreOnDelete / _applyStockRestoreOnDelete)를 쓴다
+    const askNormal = await _askStockRestoreOnDelete(o, false);
+    if (askNormal && _applyStockRestoreOnDelete(o, askNormal.matched, askNormal.isReturn, false)) {
+        // 재고 갱신은 아래 공통 처리에서
+        toast(askNormal.isReturn ? '↩ 재고가 다시 차감되었습니다' : '↩ 재고가 복구되었습니다', 'var(--green)');
     }
 
     orders = orders.filter(o=>o.id!==id);
@@ -841,6 +836,22 @@ function openOrderEdit(id) {
     const voidWrap = document.getElementById('oeditVoidToggleWrap');
     if (voidWrap) voidWrap.style.display = o.isReturn ? 'none' : 'flex';
     _applyOeditVoidUI(o.isReturn ? false : !!o.isVoid);
+    // ★ v190: 반품/회수 전표면 재고 입고 여부·사유를 고칠 수 있다
+    const retWrap = document.getElementById('oeditReturnWrap');
+    if (retWrap) {
+        retWrap.style.display = o.isReturn ? 'block' : 'none';
+        if (o.isReturn) {
+            const chk = document.getElementById('oeditReturnStock'); if (chk) chk.checked = !o.noStock;
+            const rs  = document.getElementById('oeditReturnReason');
+            if (rs) {
+                const cur = o.returnReason || '';
+                const opts = RETURN_REASONS.includes(cur) || !cur ? RETURN_REASONS : [...RETURN_REASONS, cur];
+                rs.innerHTML = '<option value="">회수 사유 (선택)</option>' + opts.map(r => `<option value="${escapeAttr(r)}"${r === cur ? ' selected' : ''}>${escapeHtml(r)}</option>`).join('');
+            }
+            const info = document.getElementById('oeditReturnOfInfo');
+            if (info) { const t = _returnInfoParts(o).filter(x => x.startsWith('원 납품')); info.textContent = t.length ? '↩ ' + t[0] : ''; info.style.display = t.length ? 'block' : 'none'; }
+        }
+    }
     renderOeditItems();
     openModal('orderEditModal');
 }
@@ -998,6 +1009,15 @@ async function saveOrderEdit() {
         const newIsVoidShared = oeditSw ? oeditSw.dataset.void === '1' : !!o.isVoid;
         patch.isVoid = newIsVoidShared;
         const wasVoidShared = !!o.isVoid;
+        // ★ v190: 반품/회수의 '재고 입고' 여부·사유 변경 반영
+        const wasNoStockS = !!(o.isReturn && o.noStock);
+        let newNoStockS = wasNoStockS;
+        if (o.isReturn) {
+            const _c = document.getElementById('oeditReturnStock'), _r = document.getElementById('oeditReturnReason');
+            if (_c) newNoStockS = !_c.checked;
+            patch.noStock = newNoStockS ? true : null;
+            if (_r) patch.returnReason = _r.value || null;
+        }
         const oldItemsShared = [...(o.items||[])]; // Firebase 저장 전에 수정 전 품목 스냅샷 확보
         items.forEach(it => { if (it.price > 0) prices[it.name] = it.price; });
         const ok = await _patchSharedOrder(foundEdit.sharedWsId, id, patch);
@@ -1005,23 +1025,23 @@ async function saveOrderEdit() {
             // ── 자동 재고 보정 (수정 전후 수량 차이 반영) — 저장 성공 후에만 적용 ──
             // ★ v166: '재고에 반영돼 있는 수량'을 기준으로 계산한다 — 내거래면 그 전표 수량만큼 차감돼 있고, 타인거래면 0.
             //   수정 전 상태(oldMap)와 수정 후 상태(newMap)의 차이만큼만 보정하므로 내거래↔타인거래를 몇 번 왕복해도 재고가 어긋나지 않는다.
-            if (stockAutoDeduct && !(wasVoidShared && newIsVoidShared)) {
+            if (stockAutoDeduct && !(wasVoidShared && newIsVoidShared) && !(wasNoStockS && newNoStockS)) {
                 const oldMap = {};
-                if (!wasVoidShared) {
+                if (!wasVoidShared && !wasNoStockS) {
                     oldItemsShared.forEach(it => {
                         const key = normItemName(it.name);
                         oldMap[key] = (oldMap[key]||0) + (Number(it.qty)||0);
                     });
                 }
                 const newMap = {};
-                if (!newIsVoidShared) {
+                if (!newIsVoidShared && !newNoStockS) {
                     items.forEach(it => {
                         const key = normItemName(it.name);
                         newMap[key] = (newMap[key]||0) + (Number(it.qty)||0);
                     });
                 }
                 const allKeys = new Set([...Object.keys(oldMap), ...Object.keys(newMap)]);
-                const reasonLabelShared = wasVoidShared ? '타인거래→내거래 전환반영' : (newIsVoidShared ? '내거래→타인거래 전환복구' : '공유대납수정보정');
+                const reasonLabelShared = wasVoidShared ? '타인거래→내거래 전환반영' : (newIsVoidShared ? '내거래→타인거래 전환복구' : (wasNoStockS !== newNoStockS ? '회수 재고반영 변경' : '공유대납수정보정'));
                 allKeys.forEach(key => {
                     const oldQty = oldMap[key]||0;
                     const newQty = newMap[key]||0;
@@ -1060,6 +1080,11 @@ async function saveOrderEdit() {
     const oeditSw   = document.getElementById('oeditVoidSwitch');
     const newIsVoid = oeditSw ? oeditSw.dataset.void === '1' : !!o.isVoid;
     const wasVoid   = !!o.isVoid;
+    // ★ v190: 반품/회수의 '재고 입고' 여부 — 재고에 입고하지 않은 회수는 '재고에 반영된 수량 0'으로 본다
+    const wasNoStock = !!(o.isReturn && o.noStock);
+    let newNoStock = wasNoStock;
+    const _retChk = document.getElementById('oeditReturnStock');
+    if (o.isReturn && _retChk) newNoStock = !_retChk.checked;
 
     // ── 자동 재고 보정 (수정 전후 수량 차이 반영) ──
     // ★ v166: '재고에 반영돼 있는 수량'을 기준으로 계산한다.
@@ -1067,10 +1092,10 @@ async function saveOrderEdit() {
     //   · 수정 전 상태(oldMap)와 수정 후 상태(newMap)의 차이만큼만 보정
     //   → 내거래→타인거래: 차감분을 되돌려 복구, 타인거래→내거래: 새 수량 전체 차감, 몇 번 왕복해도 재고가 어긋나지 않음.
     //   (예전엔 내거래→타인거래 때 복구를 안 해서, 왕복하면 두 번 차감됐음)
-    if (stockAutoDeduct && !(wasVoid && newIsVoid)) {
+    if (stockAutoDeduct && !(wasVoid && newIsVoid) && !(wasNoStock && newNoStock)) {
         // 수정 전 품목 맵 { 정규화된이름: qty } — 타인거래였다면 반영된 적 없으므로 비워둠
         const oldMap = {};
-        if (!wasVoid) {
+        if (!wasVoid && !wasNoStock) {
             (o.items||[]).forEach(it => {
                 const key = normItemName(it.name);
                 oldMap[key] = (oldMap[key]||0) + (Number(it.qty)||0);
@@ -1078,7 +1103,7 @@ async function saveOrderEdit() {
         }
         // 수정 후 품목 맵 — 타인거래로 끝나면 재고에 반영되는 수량은 0
         const newMap = {};
-        if (!newIsVoid) {
+        if (!newIsVoid && !newNoStock) {
             _oeditItems.forEach(it => {
                 const key = normItemName(it.name);
                 newMap[key] = (newMap[key]||0) + (Number(it.qty)||0);
@@ -1086,7 +1111,7 @@ async function saveOrderEdit() {
         }
         // 모든 품목명 합집합
         const allKeys = new Set([...Object.keys(oldMap), ...Object.keys(newMap)]);
-        const reasonLabel = wasVoid ? '타인거래→내거래 전환반영' : (newIsVoid ? '내거래→타인거래 전환복구' : '납품수정보정');
+        const reasonLabel = wasVoid ? '타인거래→내거래 전환반영' : (newIsVoid ? '내거래→타인거래 전환복구' : (wasNoStock !== newNoStock ? '회수 재고반영 변경' : '납품수정보정'));
         allKeys.forEach(key => {
             const oldQty = oldMap[key]||0;
             const newQty = newMap[key]||0;
@@ -1129,6 +1154,11 @@ async function saveOrderEdit() {
     _markDirtyOrder(o.id); // delta sync 마킹
     // ③ 타인거래 토글 반영 (oeditSw/newIsVoid/wasVoid는 재고 보정 단계에서 이미 계산됨)
     o.isVoid = newIsVoid;
+    if (o.isReturn) {   // ★ v190: 회수 재고반영 여부·사유 저장
+        if (newNoStock) o.noStock = true; else delete o.noStock;
+        const _rr = document.getElementById('oeditReturnReason')?.value || '';
+        if (_rr) o.returnReason = _rr; else delete o.returnReason;
+    }
     // 재고 반영은 위 자동 재고 보정 단계에서 newIsVoid/wasVoid 기준으로 이미 처리됨
     // ── paidAmount 캡핑: 새 합계보다 초과 지불된 경우 조정 ──
     let _autoCompleted = false;
@@ -1177,6 +1207,26 @@ async function saveOrderEdit() {
     );
 }
 
+// 반품/회수 전표의 부가 정보 문구 목록 — 사유, 재고 미반영, 원 납품(전표가 남아 있으면 품목·금액까지)
+function _returnInfoParts(o) {
+    if (!o || !o.isReturn) return [];
+    const parts = [];
+    if (o.returnReason) parts.push('사유: ' + o.returnReason);
+    if (o.noStock) parts.push('재고 미반영(폐기·판매불가)');
+    if (o.returnOf || o.returnOfDate) {
+        const f   = o.returnOf ? _findOrderAnywhere(o.returnOf) : null;
+        const src = f ? f.order : null;
+        const d   = src ? src.date : (o.returnOfDate || '');
+        let extra = '';
+        if (src) {
+            const its = src.items || [];
+            extra = ' (' + (its[0] ? its[0].name : '') + (its.length > 1 ? ' 외 ' + (its.length - 1) : '') + ' · ' + fmt(src.total) + '원)';
+        }
+        parts.push('원 납품 ' + d + extra);
+    }
+    return parts;
+}
+
 function showOrderDetail(id) {
     const foundDetail = _findOrderAnywhere(id);
     if (!foundDetail) return;
@@ -1189,6 +1239,7 @@ function showOrderDetail(id) {
         <div style="margin-bottom:14px;">
             <div style="font-size:18px;font-weight:700;margin-bottom:4px;">${escapeHtml(o.clientName||'(없음)')}${sharedBadgeDetail}${returnBadgeDetail}</div>
             <div style="font-size:13px;color:var(--text2);">납품일: ${escapeHtml(o.date)}</div>
+            ${_returnInfoParts(o).map(t => `<div style="font-size:12px;color:var(--red);margin-top:3px;">↩ ${escapeHtml(t)}</div>`).join('')}
         </div>
         <div style="overflow-x:auto;">
         <table class="detail-table">

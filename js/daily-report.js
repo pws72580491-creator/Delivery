@@ -14,6 +14,14 @@ function _drWeekday(dateStr) {
     return ['일', '월', '화', '수', '목', '금', '토'][new Date(d.getTime() + 9 * 3600e3).getUTCDay()];
 }
 
+// 그날 '반품/회수 입고'로 들어온 수량 — 일보에서는 거래처 칸에 음수(판매 차감)로 이미 반영되므로 '신규'에서는 뺀다
+function _drReturnInQty(si, dateStr) {
+    return (si.log || []).filter(l => l.type === 'in'
+            && /^(반품\/회수 입고|공유대납반품입고)\(/.test(String(l.reason || ''))
+            && ((l.at ? kstDateOfIso(l.at) : '') || l.date) === dateStr)
+        .reduce((s, l) => s + Math.abs(Number(l.qty) || 0), 0);
+}
+
 function _drCollect(dateStr, opt) {
     const mine   = orders.filter(o => o.date === dateStr && !o.isVoid && !o.delegatedBy);
     const shared = (typeof _sharedOrdersCache !== 'undefined' ? _sharedOrdersCache : []).filter(o => o.date === dateStr && !o.isVoid);
@@ -21,6 +29,7 @@ function _drCollect(dateStr, opt) {
 
     // 거래처별 집계
     const clientMap = new Map();
+    const noStockRet = new Map();            // ★ v190: 재고에 입고하지 않은 회수 수량(품목별) — 재고 수식(총−판매)이 실제 재고와 맞도록 '신규'에서 뺀다
     const extraNames = new Map();            // 재고에 없는 품목: key → 표시 이름
     list.forEach(od => {
         const nm = (od.clientName || '(거래처 없음)').trim();
@@ -32,6 +41,7 @@ function _drCollect(dateStr, opt) {
             const si  = findStockByName(it.name);
             const key = si ? 'S:' + si.id : 'N:' + normItemName(it.name);
             if (!si && !extraNames.has(key)) extraNames.set(key, String(it.name || '').trim());
+            if (si && od.isReturn && od.noStock) noStockRet.set(key, (noStockRet.get(key) || 0) + Math.abs(Number(it.qty) || 0));
             c.qty.set(key, (c.qty.get(key) || 0) + (Number(it.qty) || 0));
         });
     });
@@ -48,7 +58,7 @@ function _drCollect(dateStr, opt) {
         if (lastGrp !== null && grp !== lastGrp) rows.push({ kind: 'sep' });
         lastGrp = grp;
         const prev = inRange ? Number(getPrevStockAtDate(si, dateStr).qty) : null;
-        const neu  = inRange ? Number(getInOutAtDate(si, dateStr).inQty) : null;
+        const neu  = inRange ? Number(getInOutAtDate(si, dateStr).inQty) - _drReturnInQty(si, dateStr) - (noStockRet.get('S:' + si.id) || 0) : null;
         rows.push({ kind: 'item', key: 'S:' + si.id, label: si.name, prev: isFinite(prev) ? prev : null, neu: isFinite(neu) ? neu : null });
     }));
     if (extraNames.size) {                    // 재고에 등록되지 않은 품목이 납품된 경우에도 빠지지 않게 아래에 덧붙임

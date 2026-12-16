@@ -126,12 +126,13 @@ function exportHistoryExcel() {
     if (!orders.length) return toast('❗ 내보낼 데이터가 없습니다');
     const rows = [...orders].sort((a,b)=>(a.date||"").localeCompare(b.date||"")).flatMap(o => {
         if ((o.items||[]).length === 0) {
-            return [{ 날짜: o.date, 거래처: o.clientName, 품목: '(오프라인 저장 — 품목 상세 없음)', 수량: '-', 단가: '-', 금액: o.total, 합계: o.total, 납품상태: o.isPaid?'완납':'미수', 타인거래: o.isVoid?'Y':'', 반품회수: o.isReturn?'Y':'', 메모: o.note||'' }];
+            return [{ 날짜: o.date, 거래처: o.clientName, 품목: '(오프라인 저장 — 품목 상세 없음)', 수량: '-', 단가: '-', 금액: o.total, 합계: o.total, 납품상태: o.isPaid?'완납':'미수', 타인거래: o.isVoid?'Y':'', 반품회수: o.isReturn?'Y':'', 회수사유: o.returnReason||'', 재고반영: o.isReturn?(o.noStock?'미반영':'입고'):'', 원납품일: o.returnOfDate||'', 메모: o.note||'' }];
         }
         return (o.items||[]).map(it => ({
             날짜: o.date, 거래처: o.clientName, 품목: it.name,
             수량: it.qty, 단가: it.price, 금액: it.qty*it.price,
             합계: o.total, 납품상태: o.isPaid?'완납':'미수', 타인거래: o.isVoid?'Y':'', 반품회수: o.isReturn?'Y':'',
+            회수사유: o.returnReason||'', 재고반영: o.isReturn?(o.noStock?'미반영':'입고'):'', 원납품일: o.returnOfDate||'',
             수금방법: o.paidMethod==='transfer'?'계좌이체':o.paidMethod==='other'?'기타':o.paidAmount>0?'현금':'',
             메모: o.note||''
         }));

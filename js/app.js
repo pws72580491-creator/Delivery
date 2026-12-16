@@ -952,15 +952,9 @@ async function _flushSync() {
     updates.lastUpdated = nowIso;
     updates.writtenBy   = SESSION_ID;
     // ★ v99 fix: version 필드 포함 — _fbValueHandler의 stale 감지가 flushSync echo도 올바르게 처리
-    // ★ v180: debouncedSync와 동일 — 마지막으로 본 version보다 항상 크게(기기 시계 차이로 변경이 무시되지 않도록)
-    updates.version = Math.max(Date.now(), (parseInt(localStorage.getItem('ws_version') || '0', 10) || 0) + 1);
-    // ★ v164: 실패/중단 시 version 원복 (debouncedSync와 동일한 이유)
-    const _prevVer = localStorage.getItem('ws_version');
-    localStorage.setItem('ws_version', String(updates.version));
-    const _restoreVer = () => {
-        if (localStorage.getItem('ws_version') !== String(updates.version)) return;
-        if (_prevVer === null) localStorage.removeItem('ws_version'); else localStorage.setItem('ws_version', _prevVer);
-    };
+    // ★ v180/v190: debouncedSync와 동일하게 마지막으로 본 version보다 크게 올리고,
+    //   실패/중단 시 원래대로 되돌린다(_bumpWsVersion·state.js 공통 헬퍼)
+    const _restoreVer = _bumpWsVersion(updates);
     // ★ v164: orders 페이로드는 서버 조회(await) 이후 시점 기준이므로 hash도 그 시점 기준으로
     const ohFinal = ordersChanged ? dataHash(orders) : oh;
     if (updates.clients)    lastHash.clients = ch;
@@ -976,10 +970,7 @@ async function _flushSync() {
             _flushSyncInProgress = false;
             diagLog('⚡ flushSync 조기 중단', 'isConnected=false 감지 → hash 롤백');
             _restoreVer();
-            if (updates.clients)    lastHash.clients = '';
-            if (ordersChanged)      lastHash.orders  = '';
-            if (updates.prices)     lastHash.prices  = '';
-            if (updates.stockItems) lastHash.stock   = '';
+            _rollbackSyncHashes(updates, ordersChanged);
         }
     }, 300);
     _withTimeout(Promise.resolve().then(() => workspaceRef.update(_fbSanitize(updates, 'flushSync'))), 5000, 'flushSync.update').then(() => {
@@ -995,10 +986,7 @@ async function _flushSync() {
         diagLog('❌ flushSync 실패', String(e && e.message || e));
         // 롤백 — 다음 실행 시 재시도
         _restoreVer();
-        if (updates.clients)    lastHash.clients = '';
-        if (ordersChanged)      lastHash.orders  = '';
-        if (updates.prices)     lastHash.prices  = '';
-        if (updates.stockItems) lastHash.stock   = '';
+        _rollbackSyncHashes(updates, ordersChanged);
     });
     } catch (e) {
         // ★ v123 fix: 업로드 시작 전 동기/await 계산 구간에서 예기치 못한 예외 발생 시 가드 해제

@@ -786,7 +786,18 @@ function toggleAutoDeduct() {
         toast('🔕 자동 재고 차감 비활성화 · 재고 수치 유지', 'var(--orange)');
     } else {
         // OFF → ON: 스냅샷으로 재고 복원 (OFF 기간 납품 영향 완전 차단)
-        const snapshot = JSON.parse(localStorage.getItem('stockOffSnapshot') || '{}');
+        // ★ v190: 손상된 스냅샷(JSON 오류)으로 토글 전체가 멈추지 않도록 파싱을 보호한다.
+        //   실패하면 빈 스냅샷으로 보고(복원 생략) 손상된 값은 지워 다음 토글부터 정상 동작하게 한다.
+        let snapshot = {};
+        try {
+            const _rawSnap = localStorage.getItem('stockOffSnapshot');
+            const _parsedSnap = _rawSnap ? JSON.parse(_rawSnap) : {};
+            if (_parsedSnap && typeof _parsedSnap === 'object' && !Array.isArray(_parsedSnap)) snapshot = _parsedSnap;
+        } catch (e) {
+            console.warn('[재고OFF스냅샷] 파싱 실패 — 복원 생략:', e && e.message || e);
+            snapshot = {};
+            localStorage.removeItem('stockOffSnapshot');
+        }
         if (Object.keys(snapshot).length > 0) {
             stockItems.forEach(si => {
                 if (snapshot[si.id] !== undefined) {

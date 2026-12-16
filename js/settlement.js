@@ -1205,6 +1205,69 @@ function saveStatementPNG(clientName, month, mode) { // mode: 'share' = 저장 �
     }, 800);
 }
 
+// ★ v190: 혼합 수금 상세(paidMethodDetail) 누적.
+//   예전엔 혼합 수금 때마다 {transfer, cash}를 새로 만들어 덮어써서, 부분 수금을 두 번 받으면
+//   이전에 받은 금액이 사라져 거래명세표·내역 집계의 현금/이체 구분이 실제 수금액과 어긋났다.
+//   이미 받은 금액(이전 상세 또는 단일 방법 수금액)에 이번 배분을 더해 이 전표의 실제 구성을 유지한다.
+function _accumulatePaidMethodDetail(o, transfer, cash) {
+    const prev = o.paidMethodDetail;
+    if (prev) return { transfer: (prev.transfer || 0) + transfer, cash: (prev.cash || 0) + cash };
+    const prevPaid = o.paidAmount || 0;
+    if (prevPaid > 0) {
+        // 이전에 단일 방법으로 받은 금액을 해당 구분에 얹는다 (현금 외 방법은 비현금=이체 쪽)
+        const prevIsCash = !o.paidMethod || o.paidMethod === 'cash';
+        return {
+            transfer: (prevIsCash ? 0 : prevPaid) + transfer,
+            cash:     (prevIsCash ? prevPaid : 0) + cash,
+        };
+    }
+    return { transfer, cash };
+}
+
+// ★ v190: 혼합·단일 수금 배분 공통 루프.
+//   오래된/반품 우선 순서로 입금액을 배분하고, 각 전표 patch에 isPaid·paidAmount를 채운 뒤
+//   공유 전표는 Firebase 업데이트 묶음에, 내 전표는 delta sync 마킹으로 반영한다.
+//   buildPatch(o, apply, due, now) → 그 전표에 적용할 결제 필드(방법별 차이만 만들어 준다).
+//   반환: applied(실제로 입금이 배분된 전표 배열) — CRM 역방향 패치는 이 전표에만 호출해야 한다.
+function _distributePayment(list, total, buildPatch) {
+    let remain = total, fullCnt = 0, partCnt = 0;
+    const now = new Date().toISOString();
+    const fbUpdates = {}; // 공유 내역 Firebase 업데이트 묶음
+    const applied = [];
+    for (const o of _returnsFirst(list)) {
+        if (remain <= 0) break;
+        const due   = o.total - (o.paidAmount || 0);
+        const apply = Math.min(due, remain);
+        remain -= apply;
+        const patch = buildPatch(o, apply, due, now);
+        if (apply >= due) {
+            patch.isPaid = true; patch.paidAmount = o.total;
+            fullCnt++;
+        } else {
+            patch.paidAmount = (o.paidAmount || 0) + apply;
+            partCnt++;
+        }
+        Object.assign(o, patch);
+        if (o._sharedWsId) {
+            Object.keys(patch).forEach(k => {
+                fbUpdates[`workspaces/${o._sharedWsId}/orders/${o.id}/${k}`] = patch[k] ?? null;
+            });
+            fbUpdates[`workspaces/${o._sharedWsId}/orders/${o.id}/updatedAt`] = new Date().toISOString();
+        } else {
+            _markDirtyOrder(o.id);
+        }
+        applied.push(o);
+    }
+    return { remain, fullCnt, partCnt, fbUpdates, applied };
+}
+
+// ★ v190: 공유 내역 Firebase 일괄 반영 (혼합·단일·할인완납 공통)
+function _flushSharedPayUpdates(fbUpdates, tag) {
+    if (!Object.keys(fbUpdates).length) return;
+    if (typeof firebase === 'undefined' || !firebase.apps.length) return;
+    firebase.database().ref('/').update(fbUpdates).catch(e => console.warn(tag, e));
+}
+
 // ★ v175: 반품/회수 전표(음수 미수)를 먼저 처리해 순액으로 상쇄한다.
 //   날짜순으로만 돌리면 반품 전표가 납품보다 뒤에 있을 때 입금액이 먼저 소진돼 반품이 미완납으로 남았고,
 //   할인 완납은 반품 전표를 아예 건너뛰어 할인액이 부풀고 미수가 음수로 어긋났다.
@@ -1468,10 +1531,7 @@ async function confirmPartialPayDiscount() {
     }
 
     // 공유 내역 일괄 Firebase 반영
-    if (Object.keys(fbUpdates).length && typeof firebase !== 'undefined' && firebase.apps.length) {
-        firebase.database().ref('/').update(fbUpdates)
-            .catch(e => console.warn('[할인완납공유]', e));
-    }
+    _flushSharedPayUpdates(fbUpdates, '[할인완납공유]');
 
     _saveAndFlush();
     closeModal('partialPayModal');
@@ -1507,49 +1567,32 @@ async function confirmPartialPay() {
             if (!await customConfirm(`입금액(${fmt(total)}원)이 미수금(${fmt(unpaid)}원)보다 많습니다.\n전체 완납으로 처리할까요?`, '전체 완납')) return;
         }
 
-        let remain = total, fullCnt = 0, partCnt = 0;
-        const now  = new Date().toISOString();
-        const fbUpdates = {}; // 공유 내역 Firebase 업데이트 묶음
-        for (const o of _returnsFirst(list)) {
-            if (remain <= 0) break;
-            const due   = o.total - (o.paidAmount || 0);
-            const apply = Math.min(due, remain);
-            remain -= apply;
+        // ★ v190: 단일 수금과 같은 배분 루프(_distributePayment)를 공유한다.
+        //   혼합은 여기서만 이체/현금 비율로 나눈 paidMethodDetail을 누적해 만든다.
+        const _res = _distributePayment(list, total, (o, apply, due, now) => {
             const ratio = total > 0 ? apply / total : 0;
             const applyTransfer = Math.round(transferAmt * ratio);
             const applyCash     = apply - applyTransfer;
-            const patch = { paidMethodDetail: { transfer: applyTransfer, cash: applyCash }, paidAt: now, paidMethod: 'mixed', crmControlled: null }; // ★ v177: 납품앱 직접 결제 → CRM 우선권 해제
+            const patch = { paidMethodDetail: _accumulatePaidMethodDetail(o, applyTransfer, applyCash), paidAt: now, paidMethod: 'mixed', crmControlled: null }; // ★ v177: 납품앱 직접 결제 → CRM 우선권 해제
             if (note) patch.paidNote = note;
-            if (apply >= due) {
-                patch.isPaid = true; patch.paidAmount = o.total;
-                fullCnt++;
-            } else {
-                patch.paidAmount = (o.paidAmount || 0) + apply;
-                partCnt++;
-            }
-            Object.assign(o, patch);
-            if (o._sharedWsId) {
-                // 공유 내역: Firebase 업데이트 묶음에 추가
-                Object.keys(patch).forEach(k => {
-                    fbUpdates[`workspaces/${o._sharedWsId}/orders/${o.id}/${k}`] = patch[k] ?? null;
-                });
-                fbUpdates[`workspaces/${o._sharedWsId}/orders/${o.id}/updatedAt`] = new Date().toISOString();
-            } else {
-                _markDirtyOrder(o.id);
-            }
-        }
-        // 공유 내역 일괄 Firebase 반영
-        if (Object.keys(fbUpdates).length && typeof firebase !== 'undefined' && firebase.apps.length) {
-            firebase.database().ref('/').update(fbUpdates).catch(e => console.warn('[공유부분수금]', e));
-        }
+            return patch;
+        });
+        _flushSharedPayUpdates(_res.fbUpdates, '[공유부분수금]');
         _saveAndFlush(); closeModal('partialPayModal');
         _safeRefresh(
             () => showClientStatement(clientName, month),
             renderOrders, renderDashboard, updateInfoCounts, updateNavBadges,
             _refreshUnpaidIfActive, _refreshSettlementIfActive
         );
-        toast(`💳 혼합 완납 (🏦${fmt(transferAmt)}원 + 💵${fmt(cashAmt)}원)`, 'var(--green)');
-        list.filter(o => !o._sharedWsId).forEach(o => _afterDlPayPatch(o.id, o));
+        // ★ v190: 실제 완납/부분수금을 그대로 알린다 (예전엔 일부만 입금해도 '혼합 완납'으로 떴음)
+        const _mixDetail = `🏦${fmt(transferAmt)}원 + 💵${fmt(cashAmt)}원`;
+        toast(_res.fullCnt > 0 && _res.partCnt > 0
+            ? `💳 혼합 입금 (${_mixDetail}) · ${_res.fullCnt}건 완납 + ${_res.partCnt}건 부분 입금`
+            : _res.fullCnt > 0
+                ? `💳 혼합 완납 (${_mixDetail})`
+                : `💳 혼합 부분 입금 (${_mixDetail})`, 'var(--green)');
+        // ★ v190: 실제로 입금이 배분된 전표만 CRM 역방향 패치 (입금이 닿지 않고 건너뛴 미수 전표 제외)
+        _res.applied.filter(o => !o._sharedWsId).forEach(o => _afterDlPayPatch(o.id, o));
         return;
     }
 
@@ -1569,40 +1612,15 @@ async function confirmPartialPay() {
         )) return;
     }
 
-    let remain = amount, fullCnt = 0, partCnt = 0;
-    const now  = new Date().toISOString();
-    const fbUpdates2 = {}; // 공유 내역 Firebase 업데이트 묶음
-
-    for (const o of _returnsFirst(list)) {
-        if (remain <= 0) break;
-        const due   = o.total - (o.paidAmount || 0);
-        const apply = Math.min(due, remain);
-        remain -= apply;
+    // ★ v190: 혼합과 같은 배분 루프(_distributePayment)를 공유 — 방법만 다르게 patch
+    const _res = _distributePayment(list, amount, (o, apply, due, now) => {
         const resolvedMethod = (o.paidMethod && o.paidMethod !== method) ? 'mixed' : method;
         const patch = { paidAt: now, paidMethod: resolvedMethod, crmControlled: null }; // ★ v177: 완납 때도 CRM 우선권 해제(예전엔 부분 입금일 때만)
         if (note) patch.paidNote = note;
-        if (apply >= due) {
-            patch.isPaid = true; patch.paidAmount = o.total;
-            fullCnt++;
-        } else {
-            patch.paidAmount = (o.paidAmount || 0) + apply;
-            partCnt++;
-        }
-        Object.assign(o, patch);
-        if (o._sharedWsId) {
-            Object.keys(patch).forEach(k => {
-                fbUpdates2[`workspaces/${o._sharedWsId}/orders/${o.id}/${k}`] = patch[k] ?? null;
-            });
-            fbUpdates2[`workspaces/${o._sharedWsId}/orders/${o.id}/updatedAt`] = new Date().toISOString();
-        } else {
-            _markDirtyOrder(o.id);
-        }
-    }
+        return patch;
+    });
 
-    // 공유 내역 일괄 Firebase 반영
-    if (Object.keys(fbUpdates2).length && typeof firebase !== 'undefined' && firebase.apps.length) {
-        firebase.database().ref('/').update(fbUpdates2).catch(e => console.warn('[공유부분수금단일]', e));
-    }
+    _flushSharedPayUpdates(_res.fbUpdates, '[공유부분수금단일]');
     _saveAndFlush();
     closeModal('partialPayModal');
     _safeRefresh(
@@ -1612,14 +1630,14 @@ async function confirmPartialPay() {
     );
 
     const methodLbl = _methodLabel(method);
-    const msg = fullCnt > 0 && partCnt > 0
-        ? methodLbl + ' ' + fullCnt + '건 완납 + 부분 입금 처리 완료'
-        : fullCnt > 0
-            ? methodLbl + ' ' + fullCnt + '건 완납 처리 완료'
+    const msg = _res.fullCnt > 0 && _res.partCnt > 0
+        ? methodLbl + ' ' + _res.fullCnt + '건 완납 + 부분 입금 처리 완료'
+        : _res.fullCnt > 0
+            ? methodLbl + ' ' + _res.fullCnt + '건 완납 처리 완료'
             : methodLbl + ' 부분 입금 ' + fmt(amount) + '원 처리 완료';
     toast(msg, 'var(--green)');
-    // CRM 역방향 패치 (내 전표만)
-    list.filter(o => !o._sharedWsId).forEach(o => _afterDlPayPatch(o.id, o));
+    // ★ v190: 실제로 입금이 배분된 전표만 CRM 역방향 패치 (건너뛴 미수 전표 제외)
+    _res.applied.filter(o => !o._sharedWsId).forEach(o => _afterDlPayPatch(o.id, o));
 }
 
 // ─── 수금 수정 ───

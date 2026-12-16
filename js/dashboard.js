@@ -13,8 +13,14 @@ function renderDashboard() {
     // delegatedBy: 대납 거래는 미수금 집계에서도 제외
     // ★ 주문별로 먼저 0 이상으로 자르지 않고 그대로 합산 → 반품/회수(음수 total)가
     //   같은 거래처의 다른 미수금과 정확히 상쇄된 뒤, 최종 합계만 0 이상으로 표시
-    const totalUnpaid = Math.max(0, orders.filter(o => !o.delegatedBy && !o.isPaid)
-        .reduce((s, o) => s + (o.total - _actualPaid(o)), 0));
+    // ★ v189: 거래처별로 합산해 반품/회수를 같은 거래처 안에서만 상쇄하고, 한 거래처의 차감 여력(음수)이
+    //   다른 거래처의 미수금을 깎지 않게 한다(아래 '미수금 현황' 목록과 같은 기준).
+    const _uByClient = {};
+    orders.filter(o => !o.delegatedBy && !o.isPaid).forEach(o => {
+        const k = o.clientId || o.clientName;
+        _uByClient[k] = (_uByClient[k] || 0) + (o.total - _actualPaid(o));
+    });
+    const totalUnpaid = Object.values(_uByClient).reduce((s, v) => s + Math.max(0, v), 0);
     document.getElementById('dashSales').textContent  = fmt(sales);
     document.getElementById('dashUnpaid').textContent = fmt(totalUnpaid);
 
