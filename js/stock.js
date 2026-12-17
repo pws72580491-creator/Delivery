@@ -249,7 +249,7 @@ function _egCardHTML(si) {
                 : si.qty);                  // 오늘 입출고가 전혀 없으면 현재값 = 이전값
 
     const id     = si.id;
-    const safeId = id.replace(/[^a-zA-Z0-9_-]/g,'_');
+    const safeId = String(id).replace(/[^a-zA-Z0-9_-]/g,'_');
     const histClass = isHistory ? ' history-mode' : '';
     const histLabel = isHistory ? `<span class="eg-history-badge">과거</span>` : '';
 
@@ -330,7 +330,7 @@ function egQuickOpen(id, type) {
     _egQuickState[id] = type;
     const si = stockItems.find(s => s.id === id);
     if (!si) return;
-    const safeId = id.replace(/[^a-zA-Z0-9_-]/g,'_');
+    const safeId = String(id).replace(/[^a-zA-Z0-9_-]/g,'_');
     const bar     = document.getElementById('eg-qbar-' + safeId);
     const label   = document.getElementById('eg-qlabel-' + safeId);
     const input   = document.getElementById('eg-qinput-' + safeId);
@@ -360,7 +360,7 @@ function egQuickOpen(id, type) {
 // ★ v168: 입력 중 결과 미리보기 (수정 모드에서만)
 function egQuickPreview(id) {
     const type = _egQuickState[id];
-    const safeId = id.replace(/[^a-zA-Z0-9_-]/g,'_');
+    const safeId = String(id).replace(/[^a-zA-Z0-9_-]/g,'_');
     const hint  = document.getElementById('eg-qhint-' + safeId);
     const input = document.getElementById('eg-qinput-' + safeId);
     if (!hint || !input) return;
@@ -425,7 +425,7 @@ function _egQuickEditApply(id, type, si, input) {
 
 function egQuickClose(id) {
     delete _egQuickState[id];
-    const safeId = id.replace(/[^a-zA-Z0-9_-]/g,'_');
+    const safeId = String(id).replace(/[^a-zA-Z0-9_-]/g,'_');
     const bar = document.getElementById('eg-qbar-' + safeId);
     if (bar) bar.classList.remove('visible');
 }
@@ -434,7 +434,7 @@ async function egQuickConfirm(id) {
     if (!stockAutoDeduct) { toast('🔒 자동 차감 OFF 상태에서는 재고 조정이 불가합니다', 'var(--orange)'); return; }
     const type = _egQuickState[id];
     if (!type) return;
-    const safeId = id.replace(/[^a-zA-Z0-9_-]/g,'_');
+    const safeId = String(id).replace(/[^a-zA-Z0-9_-]/g,'_');
     const input = document.getElementById('eg-qinput-' + safeId);
     if (!input) return;
     if (type === 'editin' || type === 'editqty') {
@@ -1244,16 +1244,7 @@ function openStockLog(id) {
     openModal('stockLogModal');
 }
 
-// ─── 저장공간 사용량 바 업데이트 ───
-
-function _calcTodayOut(name) {
-    const today = todayKST();
-    return orders
-        .filter(o => o.date === today)
-        .flatMap(o => o.items || [])
-        .filter(item => normItemName(item.name) === normItemName(name))
-        .reduce((sum, item) => sum + Number(item.qty || 0), 0);
-}
+// ─── 기본 품목(달걀·기타) 초기 등록 ───
 
 function initEggItems() {
     let added = 0;

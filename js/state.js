@@ -94,7 +94,8 @@ let editingClientId = null;
 let stockItems     = (_loadJSON('p_stock') || []).map(si => {
     if (!si) return null;
     const o = {
-        id: si.id || _uid(), name: (si.name || '').trim(), qty: Number(si.qty ?? 0),
+        // ★ v190p2: 외부 백업 JSON의 숫자 id가 들어와도 문자열로 통일 (stock.js의 id.replace 예외 방지)
+        id: String(si.id || _uid()), name: (si.name || '').trim(), qty: Number(si.qty ?? 0),
         unit: si.unit || '개', low: Number(si.low ?? 10), danger: Number(si.danger ?? 3),
         note: si.note || '', log: Array.isArray(si.log) ? si.log : [],
         updatedAt: si.updatedAt || new Date().toISOString()
@@ -140,6 +141,15 @@ function todayKST() {
 function kstDateOfIso(iso) {
     const t = Date.parse(iso);
     return isNaN(t) ? '' : new Date(t + 9 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+// ★ v190p2: 'YYYY-MM-DD'의 요일(0=일 ~ 6=토)을 기기 시간대와 무관하게 계산
+//   (new Date('YYYY-MM-DD').getDay()는 UTC 자정으로 해석돼 KST 외 기기에서 하루 밀렸음)
+function kstDow(dateStr) {
+    if (!dateStr) return 0;
+    const [y, m, d] = String(dateStr).slice(0, 10).split('-').map(Number);
+    if (!y || !m || !d) return 0;
+    return new Date(Date.UTC(y, m - 1, d)).getUTCDay();
 }
 
 // 재고 이력 보관 기간(일). 오늘을 포함해 최근 N일의 이력만 보관하고 그 이전 이력은 삭제한다.
@@ -210,6 +220,37 @@ function _actualPaid(o) {
     // 할인 완납: paidAmount = 실수령액 (total보다 작음)
     if (o.discount > 0 && o.paidAmount != null) return o.paidAmount;
     return o.total;
+}
+
+// ★ v190p2: 전표 한 건의 남은 미수액 (청구액 − 실제 수금액)
+//   청구액은 할인 완납 전표면 실청구액(total−discount), 그 외는 total.
+//   반품/회수 전표(total<0)는 그대로 음수가 되어 같은 거래처의 미수금과 상쇄된다.
+function _orderRemain(o) {
+    const charge = (o.isPaid && o.discount > 0) ? (o.total - o.discount) : Number(o.total || 0);
+    return charge - _actualPaid(o);
+}
+
+// ★ v190p2: 미수금 집계 공통 기준 (전 화면 통일)
+//   전표별로 0 이상으로 자르지 않고 거래처별로 (청구액 − 수금액)을 모두 더한 뒤
+//   마지막에 거래처 단위로만 0 이상으로 자른다 → 반품/회수가 같은 거래처의 미수금에서 정확히 상쇄되고,
+//   한 거래처의 음수(차감 여력)가 다른 거래처의 미수금을 깎지 않는다. (대시보드 '미수금 현황'과 같은 기준)
+//   대납 전표(delegatedBy)는 어느 화면에서도 내 미수금이 아니므로 제외한다.
+function _clientUnpaidMap(list) {
+    const m = {};
+    for (const o of (list || [])) {
+        if (o.isPaid) continue;        // 완납 전표는 미수 0 (모든 화면이 같은 기준)
+        if (o.delegatedBy) continue;   // 대납 전표는 내 미수금이 아님
+        const remain = _orderRemain(o);
+        if (!remain) continue;
+        const key = o.clientId || o.clientName;
+        m[key] = (m[key] || 0) + remain;
+    }
+    return m;
+}
+
+// 거래처 단위로 상쇄한 뒤 음수를 버린 미수금 합계
+function _sumUnpaidByClient(list) {
+    return Object.values(_clientUnpaidMap(list)).reduce((s, v) => s + Math.max(0, v), 0);
 }
 
 // 안정적 hash: 객체 키 삽입 순서에 무관하게 동일한 결과 보장
@@ -432,9 +473,12 @@ function _buildClientStatsCache() {
         // ★ v123 fix: 할인 완납 전표는 실청구액(total-discount)으로 집계 — 원래 raw total을 그대로 더해
         // 거래처 카드의 "총 매출" 표시가 할인분만큼 부풀려 보이던 문제 (settlement.js 미수 집계 버그와 동일 원인)
         m[key].total += (o.isPaid && o.discount > 0) ? (o.total - o.discount) : o.total;
-        if (!o.isPaid) m[key].unpaid += Math.max(0, (o.total - (o.paidAmount||0)));
+        // ★ v190p2: 전표별 0-클램프 대신 거래처 단위로 합산(반품/회수 상쇄) — 아래에서 마지막에 한 번만 음수를 자른다
+        if (!o.isPaid) m[key].unpaid += _orderRemain(o);
         if (o.date > m[key].lastDate) m[key].lastDate = o.date;
     }
+    // 거래처별 합산이 끝난 뒤 최종값만 0 이상으로 보정 (core/dashboard와 같은 기준)
+    for (const k in m) if (m[k].unpaid < 0) m[k].unpaid = 0;
     _clientStatsCache = m;
     return m;
 }
@@ -591,6 +635,14 @@ function _inferReturnFlag(o) {
 // ★ v164: 'YYYY-MM-DDTHH:MM'(Z 없음, _compactTs 결과)도 UTC로 해석 — Z가 없으면 기기 로컬(KST)로 읽혀 9시간 어긋남
 function _parseTs(ts) {
     if (!ts) return 0;
+    // ★ v190p2: ServerValue.TIMESTAMP(숫자 ms)나 숫자 문자열도 정상 해석 (예전엔 0으로 처리돼 최신 여부 판단이 흐려졌음)
+    if (typeof ts === 'number' || /^\d{10,}$/.test(String(ts))) {
+        let n = Number(ts);
+        if (!isFinite(n)) return 0;
+        if (n < 1e11) n *= 1000; // 초 단위(10자리)로 들어온 경우
+        const d = new Date(n);
+        return isNaN(d.getTime()) ? 0 : d.getTime();
+    }
     let s = String(ts);
     if (s.length === 10) s += 'T00:00:00Z';
     else if (!/(?:Z|[+-]\d\d:?\d\d)$/.test(s)) s += 'Z';

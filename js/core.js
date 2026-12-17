@@ -209,10 +209,11 @@ let _modalHistoryPushed = false;
 
 const _MODAL_IDS = [
     'payEditModal','partialPayModal',
-    'firebaseModal','detailModal','statementModal','settleListModal','dailyReportModal',
+    // ★ v190p2: 진단 로그 창은 Firebase 창 위에 겹쳐 열리므로 반드시 그보다 앞(먼저 닫힐 순서)에 둔다
+    'diagLogModal','firebaseModal','detailModal','statementModal','settleListModal','dailyReportModal',
     'clientEditModal','orderEditModal',
     'stockEditModal','stockAdjModal','stockLogModal',
-    'bulkPayPopup','deliveryConfirmPopup',
+    'bulkPayPopup','deliveryConfirmPopup','memoPopup',
     'customConfirmModal','deadQueueModal' // ★ v114
 ];
 
@@ -245,6 +246,8 @@ window.addEventListener('popstate', () => {
     _modalHistoryPushed = false;
     // 메모 상세 팝업 (더 안쪽 레이어이므로 먼저 처리)
     if (document.getElementById('memoDetailPopup')?.classList.contains('open')) { closeMemoDetail(); return; }
+    // 메모 작성 팝업 (★ v190p2: 뒤로가기로 닫힐 때 대상 id도 함께 초기화)
+    if (document.getElementById('memoPopup')?.classList.contains('open'))      { closeMemoPopup(); return; }
     // 메모 모아보기 팝업
     if (document.getElementById('memoViewPopup')?.classList.contains('open'))   { closeMemoView();   return; }
     // 더보기 시트
@@ -270,7 +273,7 @@ window.addEventListener('popstate', () => {
 // 모달 외부 클릭 닫기 + 드롭다운 외부 클릭 닫기 (통합 핸들러)
 document.addEventListener('click', e => {
     // 모달 오버레이 직접 클릭 시 닫기
-    ['firebaseModal','detailModal','statementModal','settleListModal','dailyReportModal','partialPayModal','payEditModal','clientEditModal','orderEditModal','stockEditModal','stockAdjModal','stockLogModal'].forEach(id => {
+    ['firebaseModal','detailModal','statementModal','settleListModal','dailyReportModal','partialPayModal','payEditModal','clientEditModal','orderEditModal','stockEditModal','stockAdjModal','stockLogModal','diagLogModal'].forEach(id => {
         const el = document.getElementById(id);
         if (el && e.target === el) closeModal(id);
     });
@@ -341,17 +344,15 @@ showTab = _safeWrap(showTab, function(name) { updateBnavActive(name); });
 // ─── 미수금 배지 업데이트 ───
 
 function updateNavBadges() {
-    // _clientStatsCache 활용 — orders 단일 순회로 모두 계산
+    // ★ v190p2: 미수금 합계·거래처 수 모두 '거래처별 상쇄 후 음수 제거' 공통 기준(state.js)으로 계산
     let unpaidCount = 0, totalUnpaid = 0, unpaidOrderCount = 0;
-    const seen = new Set();
     for (const o of orders) {
-        if (!o.isPaid) {
-            unpaidOrderCount++;
-            totalUnpaid += Math.max(0, o.total - (o.paidAmount || 0));
-            seen.add(o.clientId || o.clientName);
-        }
+        if (!o.isPaid && !o.delegatedBy) unpaidOrderCount++;
     }
-    unpaidCount = seen.size;
+    const _uMap = _clientUnpaidMap(orders);
+    for (const k in _uMap) {
+        if (_uMap[k] > 0) { unpaidCount++; totalUnpaid += _uMap[k]; }
+    }
 
     // 거래처 배지
     const bc = document.getElementById('bnavBadgeClients');

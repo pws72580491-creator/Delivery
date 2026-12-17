@@ -69,6 +69,16 @@ function _fmtItems(o) {
 // 값이 없으면 null 반환 → 호출부에서 if(ts) 로 생략 처리
 function _compactTs(ts) {
     if (!ts) return null;
+    // ★ v190p2: ServerValue.TIMESTAMP(숫자 ms)·숫자 문자열이 들어와도 ISO로 변환
+    //   (예전엔 사용하지 않는 16자로 잘라 '1766…' 같은 값이 updatedAt에 저장돼 _parseTs가 0으로 봤음)
+    if (typeof ts === 'number' || /^\d{10,}$/.test(String(ts))) {
+        let n = Number(ts);
+        if (!isFinite(n)) return null;
+        if (n < 1e11) n *= 1000; // 초 단위(10자리)면 ms로
+        const d = new Date(n);
+        if (isNaN(d.getTime())) return null;
+        return d.toISOString().slice(0, 16);
+    }
     const s = String(ts).slice(0, 16);
     return s.length >= 10 ? s : null;  // 최소 날짜 형식(10자) 미만이면 무효
 }

@@ -46,21 +46,21 @@ function setHistPeriod(p, btn) {
         start = todayStr;
     } else if (p==='week') {
         // KST 기준 이번 주 일요일 계산
-        const dow = new Date(todayStr + 'T12:00:00+09:00').getDay();
+        const dow = kstDow(todayStr);
         start = kstAddDays(todayStr, -dow);
     } else if (p==='lastweek') {
         // 지난주 일요일 ~ 토요일
-        const dow = new Date(todayStr + 'T12:00:00+09:00').getDay();
+        const dow = kstDow(todayStr);
         const thisSun = kstAddDays(todayStr, -dow);
         start = kstAddDays(thisSun, -7);
         end   = kstAddDays(thisSun, -1);
     } else if (p==='month') {
         start = todayStr.slice(0,7) + '-01';
     } else if (p==='lastmonth') {
-        // 지난달 1일 ~ 말일
-        const d = new Date(todayStr + 'T12:00:00+09:00');
-        const y = d.getMonth() === 0 ? d.getFullYear() - 1 : d.getFullYear();
-        const m = d.getMonth() === 0 ? 12 : d.getMonth();
+        // 지난달 1일 ~ 말일 — ★ v190p2: 날짜 문자열로 계산 (기기 시간대가 KST가 아니어도 달이 밀리지 않게)
+        const [ty, tm] = todayStr.split('-').map(Number);
+        const y = tm === 1 ? ty - 1 : ty;
+        const m = tm === 1 ? 12 : tm - 1;
         const mm = String(m).padStart(2,'0');
         const lastDay = new Date(y, m, 0).getDate();
         start = `${y}-${mm}-01`;
@@ -88,7 +88,7 @@ function highlight(text, q) {
     const idx = safeText.toLowerCase().indexOf(safeQ.toLowerCase());
     if (idx !== -1) {
         return safeText.slice(0, idx)
-            + `<mark style="background:var(--accent)33;color:var(--accent);border-radius:3px;padding:0 2px;">${safeText.slice(idx, idx + safeQ.length)}</mark>`
+            + `<mark style="background:rgba(var(--accent-rgb),.22);color:var(--accent);border-radius:3px;padding:0 2px;">${safeText.slice(idx, idx + safeQ.length)}</mark>`
             + safeText.slice(idx + safeQ.length);
     }
     // 초성 매칭 — 글자 단위로 일치하는 구간 하이라이트
@@ -98,7 +98,7 @@ function highlight(text, q) {
     const choStart = tCho.indexOf(qCho);
     if (choStart !== -1) {
         return safeText.slice(0, choStart)
-            + `<mark style="background:var(--accent)33;color:var(--accent);border-radius:3px;padding:0 2px;">${safeText.slice(choStart, choStart + qCho.length)}</mark>`
+            + `<mark style="background:rgba(var(--accent-rgb),.22);color:var(--accent);border-radius:3px;padding:0 2px;">${safeText.slice(choStart, choStart + qCho.length)}</mark>`
             + safeText.slice(choStart + qCho.length);
     }
     return safeText;
@@ -824,8 +824,10 @@ function openOrderEdit(id) {
     if (!found) return toast('❗ 전표를 찾을 수 없습니다');
     const o = found.order;
     // 공유 내역이면 모달에 표시
-    const editTitle = document.getElementById('orderEditTitle') || document.getElementById('orderEditModal')?.querySelector('.card-title');
-    if (editTitle) editTitle.textContent = found.isShared ? `📦 공유 납품 수정 (${found.sharedWsId})` : (o.isReturn ? '↩ 반품/회수 수정' : '납품 수정');
+    // ★ v190p2: 모달 '헤더' 제목(#orderEditTitle)만 바꾼다 — 예전엔 #orderEditTitle이 없어
+    //   같은 창의 '품목 목록' 제목(.card-title)을 덮어써 안내 문구가 영구히 사라졌음
+    const editTitle = document.getElementById('orderEditTitle');
+    if (editTitle) editTitle.textContent = found.isShared ? `📦 공유 납품 수정 (${found.sharedWsId})` : (o.isReturn ? '↩ 반품/회수 수정' : '✏️ 납품 내역 수정');
     document.getElementById('oeditOrderId').value    = id;
     document.getElementById('oeditClientName').value = o.clientName || '';
     document.getElementById('oeditDate').value       = o.date || '';

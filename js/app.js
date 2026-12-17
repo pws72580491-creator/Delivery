@@ -771,7 +771,8 @@ function openMemoPopup(orderId) {
     document.getElementById('memoTextarea').value = o.note || '';
     _memoPriority = memoPriorityLevel(o);
     _renderMemoPriorityButtons();
-    document.getElementById('memoPopup').classList.add('open');
+    // ★ v190p2: 다른 모달과 같이 openModal로 열어 뒤로가기(히스토리)와 연동 — 작성 중 뒤로가기로 앱을 벗어나던 문제
+    openModal('memoPopup');
     setTimeout(() => document.getElementById('memoTextarea').focus(), 120);
 }
 function setMemoPriority(level) {
@@ -786,7 +787,7 @@ function _renderMemoPriorityButtons() {
     });
 }
 function closeMemoPopup() {
-    document.getElementById('memoPopup').classList.remove('open');
+    closeModal('memoPopup');   // ★ v190p2: 히스토리 플래그 정리 포함
     _memoTargetId = null;
 }
 async function saveMemoPopup() {

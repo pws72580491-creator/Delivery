@@ -130,7 +130,9 @@ function renderSettlement() {
     const _et = o => o.isPaid && o.discount > 0 ? o.total - o.discount : o.total;
     const totalSales   = filtered.reduce((s,o)=>s+_et(o),0);
     const paidAmount   = filtered.reduce((s,o)=>s+_actualPaid(o),0);
-    const unpaidAmount = totalSales - paidAmount;
+    // ★ v190p2: 미수금은 '매출 − 수금' 단순 차감 대신 거래처별 상쇄 후 음수 제거(공통 기준).
+    //   반품/회수만 있는 달에 미수금이 음수로 표시되던 문제도 함께 해소.
+    const unpaidAmount = _sumUnpaidByClient(filtered);
     renderSummaryBox(totalSales, paidAmount, unpaidAmount);
     // 캐시
     window._settleMap = {};
@@ -159,7 +161,7 @@ function renderSettlementDaily() {
         return;
     }
 
-    const dow = ['일','월','화','수','목','금','토'][new Date(date + 'T12:00:00+09:00').getDay()];
+    const dow = ['일','월','화','수','목','금','토'][kstDow(date)];
     const [yr, mo, dd] = date.split('-');
     const dateLabel = `${yr}년 ${parseInt(mo)}월 ${parseInt(dd)}일 (${dow})`;
 
@@ -167,7 +169,7 @@ function renderSettlementDaily() {
     const _et = o => o.isPaid && o.discount > 0 ? o.total - o.discount : o.total;
     const totalSales  = dayOrders.reduce((s,o)=>s+_et(o),0);
     const paidAmount  = dayOrders.reduce((s,o)=>s+_actualPaid(o),0);
-    const unpaidAmt   = totalSales - paidAmount;
+    const unpaidAmt   = _sumUnpaidByClient(dayOrders); // ★ v190p2: 거래처별 상쇄 후 음수 제거
 
     // 요약 박스
     document.getElementById('settlementSummary').innerHTML = `
@@ -196,7 +198,7 @@ function renderSettlementDaily() {
         ${Object.entries(clientMap).map(([cname, list]) => {
             const _et = o => o.isPaid && o.discount > 0 ? o.total - o.discount : o.total;
             const cTotal  = list.reduce((s,o)=>s+_et(o),0);
-            const cPaid   = list.reduce((s,o)=>s+_actualPaid(o),0);
+            const cUnpaid = _sumUnpaidByClient(list); // ★ v190p2: 거래처별 반품 상쇄 후 음수 제거
             return `
             <div class="card" style="margin-bottom:10px;padding:12px;">
                 <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
@@ -216,7 +218,7 @@ function renderSettlementDaily() {
                     </div>`).join('')}
                 <div style="display:flex;justify-content:space-between;font-size:12px;font-weight:700;padding-top:6px;border-top:1px solid var(--border);">
                     <span>소계</span>
-                    <span style="color:${cPaid<cTotal?'var(--red)':'var(--green)'};">${fmt(cTotal)}원 ${cPaid<cTotal?'(미수 '+fmt(cTotal-cPaid)+'원)':'✅'}</span>
+                    <span style="color:${cUnpaid>0?'var(--red)':'var(--green)'};">${fmt(cTotal)}원 ${cUnpaid>0?'(미수 '+fmt(cUnpaid)+'원)':'✅'}</span>
                 </div>
             </div>`;
         }).join('')}`;
@@ -239,7 +241,7 @@ function renderSettlementQuarterly() {
     const _et = o => o.isPaid && o.discount > 0 ? o.total - o.discount : o.total;
     const yearTotal  = allYearOrders.reduce((s,o)=>s+_et(o),0);
     const yearPaid   = allYearOrders.reduce((s,o)=>s+_actualPaid(o),0);
-    renderSummaryBox(yearTotal, yearPaid, yearTotal-yearPaid);
+    renderSummaryBox(yearTotal, yearPaid, _sumUnpaidByClient(allYearOrders)); // ★ v190p2: 거래처별 상쇄 기준
 
     const qData = quarters.map(q => {
         const mos = q.months.map(m=>`${year}-${m}`);
@@ -251,9 +253,9 @@ function renderSettlementQuarterly() {
             const ml = applyPayFilter(orders.filter(o=>!o.delegatedBy && o.date?.startsWith(`${year}-${m}`)));
             const ms = ml.reduce((s,o)=>s+_et(o),0);
             const mp = ml.reduce((s,o)=>s+_actualPaid(o),0);
-            return { month:`${year}-${m}`, sales:ms, paid:mp, count:ml.length };
+            return { month:`${year}-${m}`, sales:ms, paid:mp, unpaid:_sumUnpaidByClient(ml), count:ml.length };
         });
-        return { ...q, sales, paid, unpaid:sales-paid, count:list.length, monthRows };
+        return { ...q, sales, paid, unpaid:_sumUnpaidByClient(list), count:list.length, monthRows };
     });
 
     const maxQ = Math.max(...qData.map(q=>q.sales), 1);
@@ -292,7 +294,7 @@ function renderSettlementQuarterly() {
                                     <td>${r.count||'-'}</td>
                                     <td>${r.sales?fmt(r.sales)+'원':'-'}</td>
                                     <td>${r.sales?fmt(r.paid)+'원':'-'}</td>
-                                    <td style="color:var(--red);">${r.sales?(r.sales-r.paid?fmt(r.sales-r.paid)+'원':'✅'):'-'}</td>
+                                    <td style="color:var(--red);">${r.sales?(r.unpaid?fmt(r.unpaid)+'원':'✅'):'-'}</td>
                                 </tr>`).join('')}
                             <tr style="font-weight:700;background:var(--surf3);">
                                 <td>소계</td>
@@ -369,7 +371,7 @@ function renderSettleTable() {
                         <td class="text-center">${d.count}</td>
                         <td class="text-right">${fmt(d.total)}</td>
                         <td class="text-right">${fmt(d.paid)}</td>
-                        <td class="text-right" style="color:var(--red);font-weight:${d.total-d.paid>0?'700':'400'};">${fmt(d.total-d.paid)}</td>
+                        <td class="text-right" style="color:var(--red);font-weight:${d.total-d.paid>0?'700':'400'};">${fmt(Math.max(0, d.total-d.paid))}</td>
                     </tr>`).join('')}
             </tbody>
         </table>
@@ -378,11 +380,27 @@ function renderSettleTable() {
 
 function onSettleSearch(q) {
     // ★ v184: 검색어를 입력하면 새 창을 열고 검색어를 넘긴다(입력창은 비움)
+    // ★ v190p2: 첫 글자에서 창이 열리면 모달 안 검색창으로 포커스를 넘겨 끊김 없이 이어 입력되게 한다
     if (!q) return;
     const inline = document.getElementById('settleSearch');
-    if (inline) inline.value = '';
-    if (inline) inline.blur();
-    openSettleListModal(q);
+    if (_settleModalOpen()) {
+        // 이미 목록 창이 열려 있으면 그 창의 검색어만 따라 갱신
+        const mi = document.getElementById('settleSearchModal');
+        if (mi) { mi.value = q; renderSettleTable(); }
+    } else {
+        openSettleListModal(q);
+    }
+    if (inline) { inline.value = ''; inline.blur(); }
+    const modalInput = document.getElementById('settleSearchModal');
+    if (modalInput) {
+        setTimeout(() => {
+            try {
+                modalInput.focus();
+                const len = modalInput.value.length;
+                modalInput.setSelectionRange(len, len);
+            } catch (e) { /* 포커스 실패는 무시 */ }
+        }, 60);
+    }
 }
 
 // ─── 거래명세표 공유 (카카오톡 / 시스템 공유 시트) ───
@@ -848,6 +866,10 @@ async function toggleAllInvoiceIssued(clientName, month) {
 // ─── 거래처 명세표 JPG 저장 ───
 
 function saveStatementPNG(clientName, month, mode) { // mode: 'share' = 저장 대신 공유창으로 보내기 (v169)
+    // ★ v190p2: html2canvas(CDN)가 아직 로드되지 않았거나 오프라인일 때 — 함수 참조 오류로 버튼이 무반응하던 문제 방지
+    if (typeof html2canvas !== 'function') {
+        return toast('❗ 이미지 기능을 불러오지 못했습니다. 인터넷 연결 확인 후 다시 시도해주세요', 'var(--red)', 3200);
+    }
     // 공급자 정보 (거래명세표 이미지 상단에 표기)
     const SUPPLIER_NAME  = '이른아침';
     const SUPPLIER_REGNO = '615-91-44749';
@@ -1614,8 +1636,17 @@ async function confirmPartialPay() {
 
     // ★ v190: 혼합과 같은 배분 루프(_distributePayment)를 공유 — 방법만 다르게 patch
     const _res = _distributePayment(list, amount, (o, apply, due, now) => {
-        const resolvedMethod = (o.paidMethod && o.paidMethod !== method) ? 'mixed' : method;
+        // ★ v190p2: 이미 다른 방법(또는 혼합)으로 받은 금액이 있으면 'mixed'로 바뀌므로
+        //   현금/이체 구분 합계(paidMethodDetail)도 함께 누적해야 내역 탭 "수금액"의 💵/🏦 합계가 어긋나지 않는다.
+        const prevMethod = o.paidMethod;
+        const willBeMixed = prevMethod === 'mixed' || !!(prevMethod && prevMethod !== method);
+        const resolvedMethod = willBeMixed ? 'mixed' : method;
         const patch = { paidAt: now, paidMethod: resolvedMethod, crmControlled: null }; // ★ v177: 완납 때도 CRM 우선권 해제(예전엔 부분 입금일 때만)
+        if (willBeMixed) {
+            // 이번 입금은 단일 방법이므로 해당 구분에만 얹는다 (현금 외 방법은 비현금=이체 칸)
+            const isCash = !method || method === 'cash';
+            patch.paidMethodDetail = _accumulatePaidMethodDetail(o, isCash ? 0 : apply, isCash ? apply : 0);
+        }
         if (note) patch.paidNote = note;
         return patch;
     });
@@ -1690,6 +1721,7 @@ function confirmPayEdit() {
     const amount     = _moneyVal('peAmount');
     const note       = document.getElementById('peNote').value.trim();
     const method     = _getPayMethod('pe');
+
 
     const foundPeConfirm = _findOrderAnywhere(String(orderId));
     if (!foundPeConfirm) return toast('❗ 전표를 찾을 수 없습니다');

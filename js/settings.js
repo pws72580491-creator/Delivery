@@ -122,7 +122,16 @@ function updateInfoCounts() {
 
 // ─── Excel 내보내기 ───
 
+// ★ v190p2: XLSX(CDN) 라이브러리가 아직 로드되지 않았거나 오프라인일 때 —
+//   함수 참조 오류로 버튼이 아무 안내도 없이 무반응이던 문제 방지
+function _xlsxReady() {
+    if (typeof XLSX !== 'undefined') return true;
+    toast('❗ 엑셀 기능을 불러오지 못했습니다. 인터넷 연결 확인 후 다시 시도해주세요', 'var(--red)', 3200);
+    return false;
+}
+
 function exportHistoryExcel() {
+    if (!_xlsxReady()) return;
     if (!orders.length) return toast('❗ 내보낼 데이터가 없습니다');
     const rows = [...orders].sort((a,b)=>(a.date||"").localeCompare(b.date||"")).flatMap(o => {
         if ((o.items||[]).length === 0) {
@@ -145,6 +154,7 @@ function exportHistoryExcel() {
 }
 
 function exportSettlementExcel() {
+    if (!_xlsxReady()) return;
     if (settleUnit === 'daily') {
         const date = document.getElementById('settlementDateDaily').value;
         if (!date) return toast('❗ 날짜를 선택하세요');

@@ -15,12 +15,8 @@ function renderDashboard() {
     //   같은 거래처의 다른 미수금과 정확히 상쇄된 뒤, 최종 합계만 0 이상으로 표시
     // ★ v189: 거래처별로 합산해 반품/회수를 같은 거래처 안에서만 상쇄하고, 한 거래처의 차감 여력(음수)이
     //   다른 거래처의 미수금을 깎지 않게 한다(아래 '미수금 현황' 목록과 같은 기준).
-    const _uByClient = {};
-    orders.filter(o => !o.delegatedBy && !o.isPaid).forEach(o => {
-        const k = o.clientId || o.clientName;
-        _uByClient[k] = (_uByClient[k] || 0) + (o.total - _actualPaid(o));
-    });
-    const totalUnpaid = Object.values(_uByClient).reduce((s, v) => s + Math.max(0, v), 0);
+    // ★ v190p2: 화면마다 같은 기준을 쓰도록 state.js의 공통 집계(_sumUnpaidByClient)로 통일
+    const totalUnpaid = _sumUnpaidByClient(orders.filter(o => !o.isPaid));
     document.getElementById('dashSales').textContent  = fmt(sales);
     document.getElementById('dashUnpaid').textContent = fmt(totalUnpaid);
 
@@ -110,7 +106,7 @@ function _renderWeekBarChart() {
     const _et = o => o.isPaid && o.discount > 0 ? o.total - o.discount : o.total;
     const data = days.map(d => ({
         label: d.slice(5),
-        day: ['일','월','화','수','목','금','토'][new Date(d).getDay()],
+        day: ['일','월','화','수','목','금','토'][kstDow(d)],
         isToday: d === today,
         sales: orders.filter(o => o.date === d && !o.isVoid && !o.delegatedBy).reduce((s, o) => s + _et(o), 0)
     }));
@@ -166,8 +162,9 @@ function renderUnpaid() {
         if (o.delegatedBy) return; // ★ v178: 대납 전표는 미수금 탭에서 제외(대시보드 미수 합계와 같은 기준)
         // ★ 주문별로 0 이상 자르지 않고 그대로(음수 가능) 합산 → 반품/회수가 같은
         //   거래처의 다른 미수금을 정확히 상쇄. 최종 amt는 아래에서 0 이상만 노출.
-        const remain = o.total - (o.paidAmount || 0);
-        if (remain === 0) return;
+        // ★ v190p2: 청구액·수금액 계산을 공통 함수로 (할인 완납·반품 상쇄 기준 동일)
+        const remain = _orderRemain(o);
+        if (!remain) return;
         const key = o.clientId || o.clientName;
         if (!clientMap[key]) clientMap[key] = {
             name: o.clientName || '(없음)', amt: 0, orders: [], oldestDate: o.date, phone: '', clientId: o.clientId
@@ -301,7 +298,8 @@ function getLast7DaysData(type) {
         const _et = o => o.isPaid && o.discount > 0 ? o.total - o.discount : o.total;
         if (type === 'sales') return dayOrders.filter(o => !o.isVoid).reduce((s, o) => s + _et(o), 0);
         if (type === 'paid')  return dayOrders.reduce((s, o) => s + _actualPaid(o), 0);
-        if (type === 'unpaid') return dayOrders.filter(o => !o.isPaid).reduce((s, o) => s + o.total - (o.paidAmount || 0), 0);
+        // ★ v190p2: 하루 단위 미수도 합산 후 음수 제거 (반품만 있는 날이 마이너스 막대로 그려지지 않게)
+        if (type === 'unpaid') return Math.max(0, dayOrders.filter(o => !o.isPaid).reduce((s, o) => s + _orderRemain(o), 0));
         return 0;
     });
 }
