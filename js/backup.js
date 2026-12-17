@@ -145,7 +145,7 @@ async function runBackupCloudOnly(label='가져오기전') {
     if (!isConnected || !workspaceRef) return;
     const { dateStr, key } = nowKST();
     const payload= { label, backupDate:dateStr, autoTrigger:false, clients, orders, prices, stockItems,
-                     clientsCount:clients.length, ordersCount:orders.length,
+                     clientsCount:clients.length, ordersCount:orders.length, partial:!_isDataFullyLoaded(),
                      writtenBy: SESSION_ID };
     await workspaceRef.child('backups').child(key).set(_fbSanitize(payload, 'backup'));
     const snap=await workspaceRef.child('backups').orderByKey().once('value');
@@ -181,10 +181,25 @@ async function _backupReadAll() {
     return out;
 }
 
+// ★ v191: 지금 메모리의 데이터가 '전체 로드 완료' 상태인지.
+//   워크스페이스가 있는데 서버 초기 동기화가 끝나기 전에는 로컬 p_orders가 경량본(완납 3개월 초과 제외)이라,
+//   이때 백업을 뜨면 옛 전표가 빠진 '부분 백업'이 만들어지고, 나중에 그 백업을 복원하면 서버의 옛 전표가 지워졌다.
+function _isDataFullyLoaded() {
+    if (typeof _connectGuard !== 'undefined' && _connectGuard) return false;
+    if (typeof _initialLoadDone !== 'undefined' && _initialLoadDone === true) return true;
+    return !localStorage.getItem('workspaceId');   // 순수 오프라인(워크스페이스 없음)은 로컬이 전체
+}
+let _autoBackupRetry = 0;
+
 async function runBackup(label='수동', autoTrigger=false) {
+    // ★ v191: 자동 백업은 초기 동기화 완료 후에만 (부분 로드 상태 백업 방지)
+    if (autoTrigger && !_isDataFullyLoaded()) {
+        diagLog('⏳ 자동 백업 보류', '초기 동기화 미완료 — 부분 백업 방지');
+        return '';
+    }
     const { dateStr, key } = nowKST();
     const payload= { label, backupDate:dateStr, autoTrigger, clients, orders, prices, stockItems,
-                     clientsCount:clients.length, ordersCount:orders.length,
+                     clientsCount:clients.length, ordersCount:orders.length, partial:!_isDataFullyLoaded(),
                      writtenBy: SESSION_ID };
     // 파일 저장 (지정 폴더 우선 → 다운로드 폴백)
     const filename = `backup_${label}_${key}.json`;
@@ -240,11 +255,22 @@ async function checkAutoBackup() {
     const todayStr = todayKST();
     const todayDate = new Date(todayStr + 'T12:00:00+09:00');
     const { day1, day2 } = loadBackupSchedule();
-    if (todayDate.getDate()!==day1 && todayDate.getDate()!==day2) return;
+    if (todayDate.getDate()!==day1 && todayDate.getDate()!==day2) { _autoBackupRetry = 0; return; }
     const last = localStorage.getItem('lastAutoBackupDate')||'';
     if (last===todayStr) return;
+    // ★ v191: 서버 초기 동기화 전(부분 로드)에는 자동 백업을 만들지 않는다.
+    //   그 상태로 백업을 뜨면 옛 완납 전표가 빠진 부분 백업이 만들어지고, 복원하면 서버의 옛 전표가 지워졌다.
+    //   동기화가 끝나면 연결 완료 지점(_doConnect)이나 아래 재시도에서 다시 검사한다.
+    if (!_isDataFullyLoaded()) {
+        if (_autoBackupRetry < 20) {
+            _autoBackupRetry++;
+            setTimeout(checkAutoBackup, 30000);
+        }
+        return;
+    }
+    _autoBackupRetry = 0;
     if (!clients.length && !orders.length) return;
-    try { const d=await runBackup('자동',true); showBackupBanner('⏰ 자동 백업 완료! ('+d+')','success'); }
+    try { const d=await runBackup('자동',true); if (!d) return; showBackupBanner('⏰ 자동 백업 완료! ('+d+')','success'); }
     catch(e) { showBackupBanner('⚠️ 자동 백업 실패 — 수동 백업을 실행하세요','error'); }
 }
 
@@ -328,28 +354,50 @@ async function restoreBackup(key) {
             writtenBy: SESSION_ID,
             version: _restoreVersion
         };
+        // ★ v191: 복원본이 '전부 비어 있음'이면 삭제 표시를 함께 올린다 (빈 배열은 RTDB에 저장되지 않음)
+        _applyEmptyListMarkers(upd, upd.lastUpdated);
         const _newIdSet = new Set(orders.map(o => String(o.id)));
         orders.forEach(o => { _putOrderUpdate(upd, o, _minifyOrder(o)); });
-        prevOrderIds.forEach(id => { if (!_newIdSet.has(id)) upd['orders/' + id] = null; });
-        await workspaceRef.update(_fbSanitize(upd, 'restore')); // ★ v183: undefined/NaN 보정
-        localStorage.setItem('ws_version', String(_restoreVersion));
-        _clearOrderDelta(); // 복원으로 전체가 서버와 일치 → 이전 추적 정보 폐기
-        lastHash={clients:ch, orders:oh, prices:ph, stock:sh};
-
-        // 리스너 재등록 — 공용 _fbValueHandler 사용
-        // ★ v120: _workspaceHandler 참조 갱신 후 등록 (중복 방지)
-        if (typeof _workspaceHandler !== 'undefined') {
-            if (_workspaceHandler) workspaceRef.off('value', _workspaceHandler);
-            _workspaceHandler = _fbValueHandler;
-        } else {
-            workspaceRef.off('value');
+        // ★ v191: 부분 백업(초기 동기화 전에 만들어진 것)을 복원할 때는 백업에 없는 옛 전표를 지우지 않는다
+        const _partialBackup = !!data.partial;
+        if (!_partialBackup) prevOrderIds.forEach(id => { if (!_newIdSet.has(id)) upd['orders/' + id] = null; });
+        // 업로드가 실패/타임아웃해도 복원본이 다음 동기화에서 올라가도록 미전송 표시를 남긴다
+        _clearOrderDelta();
+        if (!_partialBackup) prevOrderIds.forEach(id => { if (!_newIdSet.has(id)) _markDeletedOrder(id); });
+        orders.forEach(o => { _dirtyOrders.add(String(o.id)); });
+        _persistOrderDelta();
+        let _uploadOk = false;
+        try {
+            await _withTimeout(workspaceRef.update(_fbSanitize(upd, 'restore')), 15000, 'restore.update');
+            localStorage.setItem('ws_version', String(_restoreVersion));
+            _clearOrderDelta(); // 복원으로 전체가 서버와 일치 → 이전 추적 정보 폐기
+            lastHash={clients:ch, orders:oh, prices:ph, stock:sh};
+            _uploadOk = true;
+        } catch (e) {
+            // 로컬 복원본은 그대로 두고, 다음 동기화가 다시 올리도록 hash를 비워 둔다 (리스너는 아래 finally에서 복구)
+            lastHash={clients:'', orders:'', prices:'', stock:''};
+            diagLog('❌ 복원 업로드 실패', String(e && e.message || e));
+        } finally {
+            // ★ v191: 업로드 성공/실패와 무관하게 실시간 수신은 반드시 다시 켠다
+            //   (예전엔 await가 실패하면 catch로 빠져 리스너가 꺼진 채 남았다)
+            if (typeof _workspaceHandler !== 'undefined') {
+                if (_workspaceHandler) { try { workspaceRef.off('value', _workspaceHandler); } catch (e2) {} }
+                _workspaceHandler = _fbValueHandler;
+            } else {
+                try { workspaceRef.off('value'); } catch (e2) {}
+            }
+            workspaceRef.on('value', _fbValueHandler);
         }
-        workspaceRef.on('value', _fbValueHandler);
 
         _fullRender();
-        showBackupBanner('✅ 복원 완료! ('+data.backupDate+' 시점)','success');
+        if (_uploadOk) {
+            showBackupBanner('✅ 복원 완료! ('+data.backupDate+' 시점)','success');
+            toast('✅ 복원 완료', 'var(--green)');
+        } else {
+            showBackupBanner('⚠️ 복원본은 이 기기에 저장됨 — 연결되면 서버로 자동 전송됩니다','error');
+            toast('⚠️ 복원 데이터가 서버에 아직 올라가지 않았습니다 — 연결되면 자동 전송', 'var(--orange)', 4000);
+        }
         renderBackupTab();
-        toast('✅ 복원 완료', 'var(--green)');
     } catch(e) { showBackupBanner('❌ 복원 실패: '+e.message,'error'); }
 }
 

@@ -85,7 +85,11 @@ function _compactTs(ts) {
 
 // ① it.total 중복 제거: qty×price 로 항상 복원 가능 → 저장 시 제외
 function _minifyItem(it) {
-    return { name: it.name, qty: it.qty, price: it.price };
+    const r = { name: it.name, qty: it.qty, price: it.price };
+    // ★ v191: 재고 부족으로 일부만 차감된 경우의 '실제 재고 변동량'을 함께 보관
+    //   (예: 재고 5개에서 10개 납품 → 실제 차감 −5. 삭제 복구 시 10이 아니라 5만 되돌리기 위해)
+    if (it.deducted != null && Number(it.deducted) !== -Number(it.qty)) r.deducted = it.deducted;
+    return r;
 }
 
 function _minifyOrder(o) {
@@ -133,6 +137,15 @@ function _minifyOrderLocal(o) {
     const m = _minifyOrder(o);
     if (o._noItems && !(o.items || []).length) m._noItems = 1;
     return m;
+}
+
+// ★ v191: 전표 품목의 '실제 재고 변동량'(deducted)을 읽는 공통 헬퍼.
+//   deducted가 없으면(옛 전표·재고에 없던 품목) 기존처럼 주문 수량(it.qty)을 그대로 쓴다.
+function _itemStockQty(it) {
+    if (!it) return 0;
+    if (it.deducted != null && it.deducted !== '' && isFinite(Number(it.deducted)))
+        return -Number(it.deducted);   // deducted: 실제 재고 변동(납품 −, 반품 +) → 되돌릴 때는 반대 부호
+    return Number(it.qty) || 0;
 }
 
 // ★ v164: Firebase 업로드 시 전표 노드를 쓰는 유일한 창구.
@@ -376,6 +389,8 @@ async function _debouncedSyncImpl() {
     const nowIso = new Date().toISOString();
     updates.lastUpdated = nowIso;
     updates.writtenBy   = SESSION_ID;
+    // ★ v191: 거래처·재고를 전부 지운 경우 — 빈 배열은 RTDB에 저장되지 않으므로 삭제 표시를 함께 올린다
+    _applyEmptyListMarkers(updates, nowIso);
     // ★ version: 업로드마다 단조 증가 (로컬 timestamp 기반)
     // _fbValueHandler에서 version이 로컬보다 작으면 서버 수신을 무시해 충돌 방지
     // ★ v180/v190: 기기 시계가 달라도 다른 기기가 내 변경을 '낡은 데이터'로 무시하지 않도록, 마지막으로 본 version보다 항상 크게 한다.
@@ -391,10 +406,11 @@ async function _debouncedSyncImpl() {
     _syncGuard = true;
     _syncGuardSetAt = Date.now();
     // ★ 업로드 직전 lastHash 선점 갱신 → 리스너 echo 수신 시 hash 일치로 무시
-    if (updates.clients)    lastHash.clients = ch;
-    if (ordersChanged)      lastHash.orders  = ohFinal;
-    if (updates.prices)     lastHash.prices  = ph;
-    if (updates.stockItems) lastHash.stock   = sh;
+    // ★ v191: 빈 목록은 null로 올라가므로 키 존재로 판단
+    if ('clients' in updates)    lastHash.clients = ch;
+    if (ordersChanged)           lastHash.orders  = ohFinal;
+    if ('prices' in updates)     lastHash.prices  = ph;
+    if ('stockItems' in updates) lastHash.stock   = sh;
     setSyncStatus('syncing');
     // ★ v117: write 직전 isConnected 재확인 — 소켓이 이미 끊겼으면 즉시 실패 처리
     if (!isConnected) {

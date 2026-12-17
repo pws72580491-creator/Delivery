@@ -130,6 +130,19 @@ function _xlsxReady() {
     return false;
 }
 
+// ★ v191: 엑셀 '수금방법' 표기 — 실제로 받은 돈이 있는 전표에만 방법을 쓴다.
+//   예전엔 일별·월별 정산서에서 미수 건에도 '현금'이 적혀 같은 행의 수금상태 '미수'와 모순됐다.
+//   (납품내역 시트 기준에 맞춰 계좌이체·기타·혼합 구분도 모두 반영)
+function _excelPayMethod(o) {
+    if (!o) return '';
+    const got = (Number(o.paidAmount) || 0) > 0 || !!o.isPaid;
+    if (!got) return '';                       // 미수·부분 미수 → 빈값 (납품내역 시트와 동일)
+    if (o.paidMethod === 'transfer') return '계좌이체';
+    if (o.paidMethod === 'other')    return '기타';
+    if (o.paidMethod === 'mixed')    return '혼합';
+    return '현금';
+}
+
 function exportHistoryExcel() {
     if (!_xlsxReady()) return;
     if (!orders.length) return toast('❗ 내보낼 데이터가 없습니다');
@@ -142,7 +155,7 @@ function exportHistoryExcel() {
             수량: it.qty, 단가: it.price, 금액: it.qty*it.price,
             합계: o.total, 납품상태: o.isPaid?'완납':'미수', 타인거래: o.isVoid?'Y':'', 반품회수: o.isReturn?'Y':'',
             회수사유: o.returnReason||'', 재고반영: o.isReturn?(o.noStock?'미반영':'입고'):'', 원납품일: o.returnOfDate||'',
-            수금방법: o.paidMethod==='transfer'?'계좌이체':o.paidMethod==='other'?'기타':o.paidAmount>0?'현금':'',
+            수금방법: _excelPayMethod(o),
             메모: o.note||''
         }));
     });
@@ -160,7 +173,7 @@ function exportSettlementExcel() {
         if (!date) return toast('❗ 날짜를 선택하세요');
         const filtered = applyPayFilter(orders.filter(o=>o.date===date));
         if (!filtered.length) return toast('❗ 해당 날짜 데이터가 없습니다');
-        const rows = filtered.map(o=>({ 날짜:o.date, 거래처:o.clientName, 품목:(o.items||[]).map(i=>`${i.name}(${Math.abs(i.qty)})`).join(','), 금액:o.total, 수금상태:o.isReturn?'반품/회수':(o.isPaid?'완납':'미수'), 수금방법:o.paidMethod==='transfer'?'계좌이체':o.paidMethod==='other'?'기타':'현금', 메모:o.note||'' }));
+        const rows = filtered.map(o=>({ 날짜:o.date, 거래처:o.clientName, 품목:(o.items||[]).map(i=>`${i.name}(${Math.abs(i.qty)})`).join(','), 금액:o.total, 수금상태:o.isReturn?'반품/회수':(o.isPaid?'완납':'미수'), 수금방법:_excelPayMethod(o), 메모:o.note||'' }));
         const ws = XLSX.utils.json_to_sheet(rows);
         const wb = XLSX.utils.book_new();
         XLSX.utils.book_append_sheet(wb, ws, '일별정산');
@@ -195,7 +208,7 @@ function exportSettlementExcel() {
     if (!month) return toast('❗ 정산 월을 선택하세요');
     const filtered = applyPayFilter(orders.filter(o=>o.date?.startsWith(month)));
     if (!filtered.length) return toast('❗ 해당 월 데이터가 없습니다');
-    const rows = filtered.map(o=>({ 날짜:o.date, 거래처:o.clientName, 품목:(o.items||[]).map(i=>`${i.name}(${Math.abs(i.qty)})`).join(','), 금액:o.total, 수금상태:o.isReturn?'반품/회수':(o.isPaid?'완납':'미수'), 수금방법:o.paidMethod==='transfer'?'계좌이체':o.paidMethod==='other'?'기타':'현금', 메모:o.note||'' }));
+    const rows = filtered.map(o=>({ 날짜:o.date, 거래처:o.clientName, 품목:(o.items||[]).map(i=>`${i.name}(${Math.abs(i.qty)})`).join(','), 금액:o.total, 수금상태:o.isReturn?'반품/회수':(o.isPaid?'완납':'미수'), 수금방법:_excelPayMethod(o), 메모:o.note||'' }));
     const ws = XLSX.utils.json_to_sheet(rows);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, '정산');
@@ -249,8 +262,10 @@ function importJSON(e) {
             //   → 사라질 id는 삭제 표시, 가져온 전표는 모두 dirty로 표시(updatedAt은 건드리지 않음)
             {
                 const _newIds = new Set(orders.map(o => String(o.id)));
-                _prevOrderIds.forEach(id => { if (!_newIds.has(id)) _markDeletedOrder(id); });
+                // ★ v191: 부분 백업(초기 동기화 전에 만든 것)을 가져왔을 때는 백업에 없는 전표를 서버에서 지우지 않는다
+                if (!data.partial) _prevOrderIds.forEach(id => { if (!_newIds.has(id)) _markDeletedOrder(id); });
                 orders.forEach(o => { const id = String(o.id); _deletedOrders.delete(id); _dirtyOrders.add(id); });
+                _persistOrderDelta();
             }
             // ★ v114: 가져오기 시 오프라인 큐 초기화 (구 데이터 잔류 방지)
             ['_sharedOrderQueue','_sharedOrderDeadQueue','_crmPatchFailQueue'].forEach(k => localStorage.removeItem(k));
@@ -267,7 +282,33 @@ function importJSON(e) {
 
 // ─── 샘플 데이터 ───
 
-function loadSample() {
+async function loadSample() {
+    // ★ v191: 샘플 데이터는 실제 거래처·전표를 '통째로' 교체한다 — 한 번의 탭으로 서버까지 덮여
+    //   복구할 수 없었던 문제를 막기 위해 2단계 확인 + 덮어쓰기 직전 클라우드 백업을 거친다.
+    //   (취소를 누르면 아무것도 바뀌지 않는다)
+    const hasData = clients.length > 0 || orders.length > 0;
+    if (!hasData) {
+        if (!await customConfirm(
+            '샘플 데이터(거래처 4곳 · 전표 4건 · 단가 4종)를 만듭니다.\n\n' +
+            '사용법을 익히기 위한 예시 데이터입니다. 계속하시겠습니까?',
+            '샘플 만들기', 'btn-primary'
+        )) return;
+    } else {
+        if (!await customConfirm(
+            '샘플 데이터(거래처 4곳 · 전표 4건)를 만듭니다.\n\n' +
+            '⚠️ 지금 있는 실제 거래처·전표도 샘플로 바뀝니다. 계속하시겠습니까?',
+            '계속', 'btn-primary'
+        )) return;
+        if (!await customConfirm(
+            '⚠️ 기존 거래처·전표가 모두 샘플로 덮어씌워집니다. 계속하시겠습니까?\n\n' +
+            `지금 데이터: 거래처 ${clients.length}곳 · 전표 ${orders.length}건\n` +
+            '덮어쓰기 전에 백업을 먼저 만들어 둡니다. (되돌리려면 백업 탭에서 복원)',
+            '덮어쓰기', 'btn-danger'
+        )) return;
+        // 복구 수단 확보 — 연결돼 있으면 클라우드에 지금 상태를 저장해 둔다
+        try { await runBackupCloudOnly('샘플생성전'); }
+        catch (e) { console.warn('샘플 생성 전 백업 실패(계속 진행):', e); }
+    }
     clients = [
         { id:'s1', name:'강남마트',  phone:'010-1234-5678', address:'서울 강남구', note:'', createdAt:new Date().toISOString() },
         { id:'s2', name:'서초상회',  phone:'010-9876-5432', address:'서울 서초구', note:'', createdAt:new Date().toISOString() },

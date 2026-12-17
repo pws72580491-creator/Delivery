@@ -575,11 +575,29 @@ function _bumpWsVersion(updates) {
 
 // ★ v190: 업로드 실패/중단 시 lastHash 되돌리기 — 다음 saveData/동기화가 같은 변경을 다시 올리게 한다.
 //   debouncedSync·flushSync 공통 (updates에 담긴 항목만 되돌린다).
+// ★ v191: 빈 목록은 null(=노드 삭제)로 올라가므로 truthy 검사 대신 키 존재로 판단한다.
 function _rollbackSyncHashes(updates, ordersChanged) {
-    if (updates.clients)    lastHash.clients = '';
-    if (ordersChanged)      lastHash.orders  = '';
-    if (updates.prices)     lastHash.prices  = '';
-    if (updates.stockItems) lastHash.stock   = '';
+    if ('clients' in updates)    lastHash.clients = '';
+    if (ordersChanged)           lastHash.orders  = '';
+    if ('prices' in updates)     lastHash.prices  = '';
+    if ('stockItems' in updates) lastHash.stock   = '';
+}
+
+// ★ v191: Firebase RTDB는 빈 배열([])을 저장하지 않는다(경로가 사라짐).
+//   그래서 '전부 지웠다'는 사실이 다른 기기에 전달되지 않아, 지운 거래처·재고가 그 기기에 그대로 남고
+//   그 기기가 다시 올리면 서버에 되살아났다. → 목록이 비면 노드를 지우면서 '지운 시각' 표시를 함께 남긴다.
+//   (새 기기 첫 실행처럼 '아직 받은 적 없음'과 구분하기 위해 표시가 있을 때만 삭제로 해석한다)
+function _applyEmptyListMarkers(updates, nowIso) {
+    const ts = nowIso || new Date().toISOString();
+    if ('clients' in updates) {
+        if (!(updates.clients || []).length) { updates.clients = null; updates.clientsClearedAt = ts; }
+        else                                 { updates.clientsClearedAt = null; }
+    }
+    if ('stockItems' in updates) {
+        if (!(updates.stockItems || []).length) { updates.stockItems = null; updates.stockClearedAt = ts; }
+        else                                    { updates.stockClearedAt = null; }
+    }
+    return updates;
 }
 
 // ★ v164: 백업 저장 위치 — 실시간 리스너 대상(workspaces/{id}) 밖에 둔다. (backup.js, sync.js 공용)
@@ -589,15 +607,39 @@ const BACKUP_NODE_SUFFIX = '__backups';
 // 변경된 order id만 추적 → debouncedSync에서 건별 업로드 (payload 최소화)
 const _dirtyOrders   = new Set(); // 변경/추가된 order id
 const _deletedOrders = new Set(); // 삭제된 order id
+
+// ★ v191: 오프라인에서 남긴 수정·삭제 표시를 localStorage에 남긴다.
+//   예전엔 메모리 Set뿐이라 앱을 닫는 순간 사라졌고, 오프라인에서 지운 전표가 다음 실행 때
+//   서버에서 되살아났다(미수·재고가 함께 틀어짐). 업로드가 실제로 성공한 뒤에만 지운다.
+const _DIRTY_ORDERS_KEY   = 'p_dirty_orders';
+const _DELETED_ORDERS_KEY = 'p_deleted_orders';
+function _persistOrderDelta() {
+    try {
+        localStorage.setItem(_DIRTY_ORDERS_KEY,   JSON.stringify([..._dirtyOrders]));
+        localStorage.setItem(_DELETED_ORDERS_KEY, JSON.stringify([..._deletedOrders]));
+    } catch (e) { /* 저장공간 부족 시에도 동기화는 계속 진행 */ }
+}
+function _restoreOrderDelta() {
+    try {
+        const d = JSON.parse(localStorage.getItem(_DIRTY_ORDERS_KEY)   || '[]');
+        const x = JSON.parse(localStorage.getItem(_DELETED_ORDERS_KEY) || '[]');
+        (Array.isArray(d) ? d : []).forEach(id => _dirtyOrders.add(String(id)));
+        (Array.isArray(x) ? x : []).forEach(id => _deletedOrders.add(String(id)));
+        // 같은 id가 양쪽에 있으면 삭제 표시를 우선한다
+        _deletedOrders.forEach(id => _dirtyOrders.delete(id));
+    } catch (e) { /* 손상된 값은 무시 */ }
+}
+_restoreOrderDelta();
 function _markDirtyOrder(id) {
     _dirtyOrders.add(String(id));
     _deletedOrders.delete(String(id));
     // ★ 수정 전표 updatedAt 자동 갱신 (Firebase 충돌 판단 기준)
     const o = orders.find(x => String(x.id) === String(id));
     if (o && !o._skipUpdatedAt) o.updatedAt = new Date().toISOString();
+    _persistOrderDelta();
 }
-function _markDeletedOrder(id) { _deletedOrders.add(String(id)); _dirtyOrders.delete(String(id)); }
-function _clearOrderDelta()    { _dirtyOrders.clear(); _deletedOrders.clear(); }
+function _markDeletedOrder(id) { _deletedOrders.add(String(id)); _dirtyOrders.delete(String(id)); _persistOrderDelta(); }
+function _clearOrderDelta()    { _dirtyOrders.clear(); _deletedOrders.clear(); _persistOrderDelta(); }
 
 // ★ v164: 업로드가 성공한 시점의 스냅샷만 제거 — 업로드 중 새로 생긴 변경(dirty)은 지우지 않는다.
 //   예전엔 성공 후 _clearOrderDelta()로 전부 지워서, 업로드 진행 중에 편집한 전표가 다음 동기화까지 누락될 수 있었음.
@@ -618,6 +660,7 @@ function _releaseOrderDeltaSnapshot(snap) {
         if (cur === snap.stamps.get(id)) _dirtyOrders.delete(id);
     });
     snap.deleted.forEach(id => _deletedOrders.delete(id)); // 삭제 후 같은 id가 다시 생기면 _markDirtyOrder가 이미 deleted에서 뺐음
+    _persistOrderDelta(); // ★ v191: 실제 업로드가 끝난 시점의 추적 상태를 저장
 }
 
 // ★ v164: 반품/회수 전표 플래그 복구
@@ -700,6 +743,44 @@ let _connectGuard = false;
 
 // ─── Firebase 데이터 정규화 헬퍼 ───
 // Firebase에서 받은 raw 데이터를 앱 내부 포맷으로 변환 (4곳 공통 사용)
+// ★ v191: 서버 수신 시 항목 단위 병합 — 한 기기의 변경이 다른 기기의 동시 수정을 통째로 지우지 않게 한다.
+//   · 양쪽에 있는 항목: 더 최근에 수정된 쪽(updatedAt / 최근 이력)을 쓴다.
+//   · 서버에 없는 내 항목: 서버의 마지막 변경(lastUpdated) 이후에 만든 것만 남긴다
+//     (다른 기기에서 지운 항목이 되살아나지 않도록).
+function _stockTs(si) {
+    if (!si) return 0;
+    let t = _parseTs(si.updatedAt);
+    (Array.isArray(si.log) ? si.log : []).forEach(l => { const lt = _parseTs(l && l.at); if (lt > t) t = lt; });
+    return t;
+}
+function _mergeById(incoming, localList, keyOf, tsOf, serverMs) {
+    const out = Array.isArray(incoming) ? incoming.slice() : [];
+    const idx = new Map();
+    out.forEach((it, i) => { const k = keyOf(it); if (k != null && !idx.has(k)) idx.set(k, i); });
+    for (const loc of (localList || [])) {
+        const k = keyOf(loc);
+        if (k == null) continue;
+        if (!idx.has(k)) {
+            const t = tsOf(loc);
+            if (t && t > (serverMs || 0)) { idx.set(k, out.length); out.push(loc); } // 내가 만든 새 항목만 보존
+            continue;
+        }
+        const i = idx.get(k);
+        if (tsOf(loc) > tsOf(out[i])) out[i] = loc;  // 더 최근에 수정한 쪽
+    }
+    return out;
+}
+function _clientKeyOf(c) { return (c && c.id != null) ? String(c.id) : null; }
+function _clientTsOf(c)  { return c ? _parseTs(c.updatedAt || c.createdAt) : 0; }
+function _mergeClientsById(incoming, serverMs) { return _mergeById(incoming, clients,     _clientKeyOf, _clientTsOf, serverMs); }
+function _mergeStockById(incoming, serverMs)   { return _mergeById(incoming, stockItems,  _clientKeyOf, _stockTs,    serverMs); }
+// 단가는 이름→가격 사전이라 삭제 추적이 없다 — 서버 값을 먼저 쓰고 내게만 있는 품목 단가를 덧붙인다
+function _mergePricesFromServer(incoming) {
+    const out = { ...(incoming || {}) };
+    for (const [k, v] of Object.entries(prices || {})) if (!(k in out)) out[k] = v;
+    return out;
+}
+
 function _normClientFromFb(c) {
     if (!c.id) c.id = _uid();
     c.id = String(c.id);
@@ -832,10 +913,24 @@ function _fbValueHandler(snap) {
         let changed = false;
         let _needUpload = false;
         let _pricesChanged = false;
+        const _srvMs = _parseTs(d.lastUpdated);
+        // ★ v191: 거래처 — 항목 단위로 병합 (동시 수정 시 한쪽이 통째로 사라지지 않게)
         if (d.clients) {
-            const inc = toArray(d.clients).map(_normClientFromFb);
-            const h = dataHash(inc);
-            if (h !== lastHash.clients) { clients = inc; lastHash.clients = h; changed = true; }
+            const inc    = toArray(d.clients).map(_normClientFromFb);
+            const merged = _mergeClientsById(inc, _srvMs);
+            const _keptLocal = merged.length !== inc.length || merged.some((c, i) => c !== inc[i]);
+            const h = dataHash(_keptLocal ? inc : merged); // 내가 지킨 항목이 있으면 서버 기준 hash → 다음 동기화가 올린다
+            if (h !== lastHash.clients) {
+                clients = merged; lastHash.clients = h; changed = true;
+                if (_keptLocal) _needUpload = true;
+            }
+        } else if (d.clientsClearedAt) {
+            // ★ v191: 다른 기기에서 '전부 삭제'한 경우 (빈 배열은 저장되지 않으므로 표시로 전달됨)
+            const _cMs = _parseTs(d.clientsClearedAt);
+            const _localNewest = clients.reduce((m, c) => Math.max(m, _clientTsOf(c)), 0);
+            if (clients.length && _cMs >= _localNewest) {
+                clients = []; lastHash.clients = dataHash([]); changed = true;
+            }
         }
         if (d.orders) {
             const inc = _orderListFromFb(d.orders);
@@ -850,13 +945,28 @@ function _fbValueHandler(snap) {
             }
         }
         if (d.prices) {
-            const h = dataHash(d.prices);
-            if (h !== lastHash.prices) { prices = d.prices; lastHash.prices = h; _pricesChanged = true; }
+            const mergedP = _mergePricesFromServer(d.prices);
+            const _keptP   = Object.keys(mergedP).length !== Object.keys(d.prices).length;
+            const h = dataHash(_keptP ? d.prices : mergedP);
+            if (h !== lastHash.prices) { prices = mergedP; lastHash.prices = h; _pricesChanged = true; if (_keptP) _needUpload = true; }
         }
+        // ★ v191: 재고 — 항목 단위 병합 (재고 동시 수정이 통째로 날아가지 않게)
         if (d.stockItems) {
-            const inc = toArray(d.stockItems).map(normStock);
-            const h = dataHash(inc);
-            if (h !== lastHash.stock) { stockItems = inc; lastHash.stock = h; changed = true; }
+            const inc    = toArray(d.stockItems).map(normStock);
+            const merged = _mergeStockById(inc, _srvMs);
+            const _keptLocal = merged.length !== inc.length || merged.some((s, i) => s !== inc[i]);
+            const h = dataHash(_keptLocal ? inc : merged);
+            if (h !== lastHash.stock) {
+                stockItems = merged; lastHash.stock = h; changed = true;
+                if (_keptLocal) _needUpload = true;
+            }
+        } else if (d.stockClearedAt) {
+            // ★ v191: 다른 기기에서 재고를 전부 삭제한 경우
+            const _sMs = _parseTs(d.stockClearedAt);
+            const _localNewest = stockItems.reduce((m, si) => Math.max(m, _stockTs(si)), 0);
+            if (stockItems.length && _sMs >= _localNewest) {
+                stockItems = []; lastHash.stock = dataHash([]); changed = true;
+            }
         }
         if (changed) {
             saveToLocal();

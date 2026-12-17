@@ -620,7 +620,8 @@ async function submitOrder() {
     if (_submitOrderBusy) return;
     _submitOrderBusy = true;
     try { await _submitOrderImpl(); }
-    finally { _submitOrderBusy = false; }
+    catch(e) { console.error('[납품등록] 오류:', e); toast('⚠️ 납품 등록 중 오류가 발생했습니다 — 화면을 확인해 주세요', 'var(--red)', 4000); }
+    finally { _submitOrderBusy = false; }   // ★ v191: 어떤 경로로 끝나도 중복 제출 잠금은 반드시 풀린다
 }
 async function _submitOrderImpl() {
     const clientIdRaw = document.getElementById('selectedClientId').value;
@@ -659,6 +660,10 @@ async function _submitOrderImpl() {
                 const before = si.qty;
                 const qtyNum = Number(it.qty)||0;
                 si.qty = Math.max(0, si.qty + (isReturn ? qtyNum : -qtyNum));
+                // ★ v191: 실제로 재고에서 움직인 양 — 재고 5개에서 10개 납품하면 −10이 아니라 −5다.
+                //   이 값을 전표 품목에 기록해 두면 전표를 지울 때 실제 차감분만 돌려줄 수 있다.
+                it._stockDelta = +(si.qty - before).toFixed(6);
+                si.updatedAt = new Date().toISOString();
                 (si.log = si.log||[]).unshift({ type: isReturn ? 'in' : 'auto', qty:si.qty-before, before, after:si.qty,
                     reason: (isReturn ? (isSharedVirtual ? '공유대납반품입고(' : '반품/회수 입고(') : (isSharedVirtual ? '공유대납차감(' : '납품차감(')) + client.name + ')', date:group.date, at:new Date().toISOString() });
                 si.log = _trimLogByDate(si.log);
@@ -672,6 +677,12 @@ async function _submitOrderImpl() {
         const itemsForOrder = isReturn
             ? group.items.map(i => ({ ...i, qty: -i.qty, total: -i.total }))
             : [...group.items];
+        // ★ v191: 재고가 모자라 일부만 차감된 경우에만 '실제 변동량(deducted)'을 남긴다
+        //   (정상 차감이면 주문 수량만으로 전표 삭제 복구가 정확해서 데이터를 늘리지 않는다)
+        itemsForOrder.forEach(it => {
+            if (it._stockDelta != null && Number(it._stockDelta) !== -Number(it.qty)) it.deducted = it._stockDelta;
+            delete it._stockDelta;
+        });
         const total = itemsForOrder.reduce((s,i)=>s+i.total,0);
         const order = {
             id: _uid(), clientId: isSharedVirtual ? '' : clientIdRaw, clientName: client.name,
@@ -721,31 +732,35 @@ async function _submitOrderImpl() {
             // → A의 .on('value') 리스너가 워크스페이스 루트 변경을 감지해 화면에 반영
             updates[`workspaces/${sharedTargetWsId}/lastUpdated`] = new Date().toISOString();
             updates[`workspaces/${sharedTargetWsId}/writtenBy`]   = `__shared_by__:${SESSION_ID}`;
+            const _addSharedToCache = () => {
+                const wsItem = _getSharedWs().find(w => w.wsId === sharedTargetWsId);
+                newOrders.forEach(order => {
+                    if (_sharedOrdersCache.find(o => o.id === order.id)) return;
+                    _sharedOrdersCache.push({
+                        ...order,
+                        _sharedWsId:    sharedTargetWsId,
+                        _sharedWsLabel: wsItem?.label || sharedTargetWsId,
+                        _readOnly:      false,
+                        _mySharedEntry: true,
+                    });
+                });
+            };
             try {
-                await db.ref('/').update(updates);
+                // ★ v191: 서버 응답을 무한정 기다리지 않는다.
+                //   신호가 약한 곳(배·부두)에서는 RTDB가 응답을 주지 않아 이 await가 풀리지 않았고,
+                //   그 사이 팝업은 열린 채 재시도(_submitOrderBusy)도 막혀 전표와 재고 차감이 함께 유실됐다.
+                await _withTimeout(db.ref('/').update(updates), 8000, 'sharedOrder.update');
                 // ★ 실시간 리스너가 있으면 자동으로 _sharedOrdersCache 갱신됨
                 // 리스너가 없는 경우(첫 등록 등)에만 수동으로 캐시에 추가
-                if (!_sharedOrdersListeners[sharedTargetWsId]) {
-                    newOrders.forEach(order => {
-                        const wsItem = _getSharedWs().find(w => w.wsId === sharedTargetWsId);
-                        const already = _sharedOrdersCache.find(o => o.id === order.id);
-                        if (!already) {
-                            _sharedOrdersCache.push({
-                                ...order,
-                                _sharedWsId:    sharedTargetWsId,
-                                _sharedWsLabel: wsItem?.label || sharedTargetWsId,
-                                _readOnly:      false,
-                                _mySharedEntry: true,
-                            });
-                        }
-                    });
-                }
+                if (!_sharedOrdersListeners[sharedTargetWsId]) _addSharedToCache();
                 toast('✅ 공유 거래처 납품 등록 완료!', 'var(--green)');
             } catch(e) {
-                // Firebase 저장 실패 시 큐에 보관
+                // 오프라인·타임아웃·권한 오류 → 화면에는 바로 보여주고, 전표는 대기 큐(localStorage)에 보관
+                // (재고 차감은 이미 끝났고 아래 saveData(true)가 로컬에 저장하므로 앱을 닫아도 유실되지 않는다)
+                _addSharedToCache();
                 _enqueueSharedOrder(sharedTargetWsId, newOrders);
                 console.error('[공유납품] Firebase 저장 오류 — 큐 저장:', e);
-                toast('⚠️ 공유 납품 저장 실패 — 대기 큐에 보관됩니다 (재연결 시 자동 업로드)', 'var(--orange)', 4000);
+                toast('⚠️ 공유 납품 저장 지연 — 대기 큐에 보관됩니다 (연결되면 자동 업로드)', 'var(--orange)', 4000);
             }
         } // end else (Firebase 연결됨)
     } else {

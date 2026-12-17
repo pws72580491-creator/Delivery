@@ -1284,10 +1284,17 @@ function _distributePayment(list, total, buildPatch) {
 }
 
 // ★ v190: 공유 내역 Firebase 일괄 반영 (혼합·단일·할인완납 공통)
-function _flushSharedPayUpdates(fbUpdates, tag) {
+// ★ v191: 응답을 기다리지 않고 쏘던 방식 → 타임아웃·실패 시 로컬 변경을 유지한 채 대기 큐에 보관한다.
+function _flushSharedPayUpdates(fbUpdates, tag, applied) {
     if (!Object.keys(fbUpdates).length) return;
     if (typeof firebase === 'undefined' || !firebase.apps.length) return;
-    firebase.database().ref('/').update(fbUpdates).catch(e => console.warn(tag, e));
+    _withTimeout(firebase.database().ref('/').update(fbUpdates), 8000, tag || 'sharedPay.update')
+        .catch(e => {
+            console.warn(tag, e);
+            // 결제는 이미 화면에 반영됐다 — 서버에 못 올린 공유 전표를 대기 큐에 넣어 다음 연결에서 재전송
+            (applied || []).forEach(o => { if (o && o._sharedWsId && typeof _queueSharedOrderPatchForRetry === 'function') _queueSharedOrderPatchForRetry(o); });
+            toast('⚠️ 공유 전표 일부가 아직 서버에 반영되지 않았습니다 — 연결되면 자동으로 다시 보냅니다', 'var(--orange)', 4000);
+        });
 }
 
 // ★ v175: 반품/회수 전표(음수 미수)를 먼저 처리해 순액으로 상쇄한다.
@@ -1553,7 +1560,7 @@ async function confirmPartialPayDiscount() {
     }
 
     // 공유 내역 일괄 Firebase 반영
-    _flushSharedPayUpdates(fbUpdates, '[할인완납공유]');
+    _flushSharedPayUpdates(fbUpdates, '[할인완납공유]', list.filter(o => o._sharedWsId));
 
     _saveAndFlush();
     closeModal('partialPayModal');
@@ -1599,7 +1606,7 @@ async function confirmPartialPay() {
             if (note) patch.paidNote = note;
             return patch;
         });
-        _flushSharedPayUpdates(_res.fbUpdates, '[공유부분수금]');
+        _flushSharedPayUpdates(_res.fbUpdates, '[공유부분수금]', _res.applied);
         _saveAndFlush(); closeModal('partialPayModal');
         _safeRefresh(
             () => showClientStatement(clientName, month),
@@ -1651,7 +1658,7 @@ async function confirmPartialPay() {
         return patch;
     });
 
-    _flushSharedPayUpdates(_res.fbUpdates, '[공유부분수금단일]');
+    _flushSharedPayUpdates(_res.fbUpdates, '[공유부분수금단일]', _res.applied);
     _saveAndFlush();
     closeModal('partialPayModal');
     _safeRefresh(
@@ -1837,7 +1844,12 @@ async function _doBulkPay(selectedMethod) {
         }
     });
     if (Object.keys(fbBulk).length && typeof firebase !== 'undefined' && firebase.apps.length) {
-        await firebase.database().ref('/').update(fbBulk).catch(e => console.warn('[공유전체완납]', e));
+        // ★ v191: 타임아웃 시에도 로컬 완납 상태를 유지하고 공유 전표는 대기 큐로 넘긴다
+        await _withTimeout(firebase.database().ref('/').update(fbBulk), 8000, 'bulkPay.update').catch(e => {
+            console.warn('[공유전체완납]', e);
+            unpaidList.forEach(o => { if (o._sharedWsId && typeof _queueSharedOrderPatchForRetry === 'function') _queueSharedOrderPatchForRetry(o); });
+            toast('⚠️ 공유 전표 일부가 서버에 반영되지 않았습니다 — 연결되면 자동으로 다시 보냅니다', 'var(--orange)', 4000);
+        });
     }
     _saveAndFlush();
     _safeRefresh(
@@ -1884,7 +1896,12 @@ async function bulkUnpayClient(clientName, month) {
         }
     });
     if (Object.keys(fbBulk).length && typeof firebase !== 'undefined' && firebase.apps.length) {
-        await firebase.database().ref('/').update(fbBulk).catch(e => console.warn('[공유전체완납취소]', e));
+        // ★ v191: 타임아웃 시에도 로컬 미수 상태를 유지하고 공유 전표는 대기 큐로 넘긴다
+        await _withTimeout(firebase.database().ref('/').update(fbBulk), 8000, 'bulkUnpay.update').catch(e => {
+            console.warn('[공유전체완납취소]', e);
+            paidList.forEach(o => { if (o._sharedWsId && typeof _queueSharedOrderPatchForRetry === 'function') _queueSharedOrderPatchForRetry(o); });
+            toast('⚠️ 공유 전표 일부가 서버에 반영되지 않았습니다 — 연결되면 자동으로 다시 보냅니다', 'var(--orange)', 4000);
+        });
     }
     _saveAndFlush();
     _safeRefresh(

@@ -24,6 +24,8 @@ function saveClient() {
             c.name=name; c.phone=phone; c.address=address; c.note=note; c.updatedAt=new Date().toISOString();
             // 거래처명이 변경된 경우 관련 전표 일괄 반영
             if (oldName !== name) {
+                // ★ v191: 공개(sharedClients) 목록도 새 이름으로 교체 — 상대방 대납 전표 필터(allowedNames)가 옛 이름으로 남지 않게
+                if (typeof _renameMySharedClient === 'function') _renameMySharedClient(oldName, name);
                 let orderCount = 0;
                 const oldNameTrim = oldName.trim();
                 orders.forEach(o => {

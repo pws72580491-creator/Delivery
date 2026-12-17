@@ -643,6 +643,10 @@ function toggleVoidOrder(id) {
 async function _askStockRestoreOnDelete(o, shared) {
     // 재고에 입고하지 않은 회수(isReturn && noStock)·타인거래는 재고 확인 없음
     if (!stockAutoDeduct || o.isVoid || (o.isReturn && o.noStock)) return null;
+    // ★ v191: 남이 대납한 전표(o.delegatedBy)는 내 재고에서 차감된 적이 없다
+    //   (내 워크스페이스에 들어와 있을 뿐) → 내 재고를 건드리지 않는다.
+    //   단, 공유 캐시에서 내가 대납한 전표(shared=true)는 내 재고에서 차감됐으므로 그대로 보정한다.
+    if (o.delegatedBy && !shared) return null;
     const matched = (o.items || []).filter(it => findStockByName(it.name));
     if (!matched.length) return null;
     const isReturn = !!o.isReturn;
@@ -651,7 +655,7 @@ async function _askStockRestoreOnDelete(o, shared) {
         `이 ${shared ? '공유 대납 ' : ''}${isReturn ? '반품/회수' : '납품'} 전표(${o.clientName} · ${o.date})의\n` +
         `재고를 ${isReturn ? '다시 차감' : '복구'}할까요?\n\n` +
         matched.map(it => {
-            const q = Number(it.qty) || 0;
+            const q = _itemStockQty(it);   // ★ v191: 실제 차감됐던 양 (재고가 모자라 일부만 차감된 경우 포함)
             return `· ${it.name} ${q > 0 ? '+' : ''}${q}${findStockByName(it.name)?.unit || ''}`;
         }).join('\n'),
         isReturn ? '재고 차감' : '재고 복구', 'btn-primary'
@@ -669,7 +673,9 @@ function _applyStockRestoreOnDelete(o, matched, isReturn, shared) {
         const si = findStockByName(it.name);
         if (!si) return;
         const before = si.qty;
-        si.qty = Math.max(0, before + (Number(it.qty) || 0));
+        // ★ v191: 실제 차감됐던 양만 돌려준다 (재고 5개에서 10개 납품 → +10이 아니라 +5)
+        si.qty = Math.max(0, before + _itemStockQty(it));
+        si.updatedAt = new Date().toISOString();
         (si.log = si.log || []).unshift({
             type: 'restore', qty: si.qty - before, before, after: si.qty,
             reason: reasonPrefix + o.clientName + '·' + o.date + ')',
@@ -781,6 +787,8 @@ function saveClientEditFromHistory() {
         if (dup) return toast('❗ 이미 존재하는 거래처명입니다');
         const oldName = c.name;
         c.name = newName;
+        // ★ v191: 공개(sharedClients) 목록도 새 이름으로 교체 — 상대방 대납 전표 필터가 옛 이름으로 남지 않게
+        _renameMySharedClient(oldName, newName);
         // 관련 전표에 이름 일괄 반영
         let orderCount = 0;
         const oldNameTrim = oldName.trim();
@@ -996,6 +1004,9 @@ async function saveOrderEdit() {
     const foundEdit = _findOrderAnywhere(id);
     if (!foundEdit) return toast('❗ 전표를 찾을 수 없습니다');
     const o = foundEdit.order;
+    // ★ v191: 수정 전 금액·실제 수령액 — 완납 전표를 금액 늘려 고칠 때 차액을 미수로 남기는 판단에 쓴다
+    const _beforeTotal = Number(o.total || 0);
+    const _beforePaid  = (o.paidAmount != null) ? Number(o.paidAmount) : (_beforeTotal - (Number(o.discount) || 0));
 
     // ── 공유 내역이면 A의 Firebase에 저장하되, 내가 대납한 거래이므로 내 재고도 수량 차이만큼 보정 ──
     if (foundEdit.isShared) {
@@ -1094,7 +1105,7 @@ async function saveOrderEdit() {
     //   · 수정 전 상태(oldMap)와 수정 후 상태(newMap)의 차이만큼만 보정
     //   → 내거래→타인거래: 차감분을 되돌려 복구, 타인거래→내거래: 새 수량 전체 차감, 몇 번 왕복해도 재고가 어긋나지 않음.
     //   (예전엔 내거래→타인거래 때 복구를 안 해서, 왕복하면 두 번 차감됐음)
-    if (stockAutoDeduct && !(wasVoid && newIsVoid) && !(wasNoStock && newNoStock)) {
+    if (stockAutoDeduct && !o.delegatedBy && !(wasVoid && newIsVoid) && !(wasNoStock && newNoStock)) {
         // 수정 전 품목 맵 { 정규화된이름: qty } — 타인거래였다면 반영된 적 없으므로 비워둠
         const oldMap = {};
         if (!wasVoid && !wasNoStock) {
@@ -1164,6 +1175,7 @@ async function saveOrderEdit() {
     // 재고 반영은 위 자동 재고 보정 단계에서 newIsVoid/wasVoid 기준으로 이미 처리됨
     // ── paidAmount 캡핑: 새 합계보다 초과 지불된 경우 조정 ──
     let _autoCompleted = false;
+    let _paidShort = 0;   // ★ v191: 완납 전표를 금액 늘려 수정해 생긴 차액 (미수로 남김)
     if (!o.isPaid) {
         if ((o.paidAmount||0) >= total && total > 0) {
             o.isPaid     = true;
@@ -1176,14 +1188,22 @@ async function saveOrderEdit() {
             delete o.discount;
         }
     } else {
-        // 이미 완납 상태면 paidAmount를 새 합계로 동기화, discount 재계산
-        if (o.discount > 0) {
+        // ★ v191: 이미 완납인 전표를 금액 늘려 수정하면 늘어난 차액은 미수로 남긴다.
+        //   예전엔 새 합계 전체를 수령액으로 덮어써(10,000원 완납 → 20,000원 수정 시 20,000원 다 받은 것으로 기록)
+        //   받지 않은 돈이 사라졌다.
+        if (total > _beforePaid) {
+            o.paidAmount = _beforePaid;
+            o.isPaid     = false;
+            delete o.discount;          // 미수로 돌아갔으므로 할인 표시는 의미가 없다
+            _paidShort   = total - _beforePaid;
+        } else if (o.discount > 0) {
             // 할인 완납 전표: 실수령액이 새 합계보다 크면 discount 제거
             if ((o.paidAmount||0) >= total) {
                 o.paidAmount = total;
                 delete o.discount;
             }
         } else {
+            // 금액이 같거나 줄어든 경우 — 완납 유지
             o.paidAmount = total;
         }
     }
@@ -1202,9 +1222,11 @@ async function saveOrderEdit() {
             const voidMsg = newIsVoid !== wasVoid
                 ? (newIsVoid ? ' · 👤 타인거래로 변경' : ' · ↩ 내거래로 변경')
                 : '';
-            toast(_autoCompleted
-                ? '💚 수정 완료 — 단가 감소로 완납 처리되었습니다' + voidMsg
-                : '✅ 납품 내역이 수정되었습니다' + voidMsg, 'var(--green)');
+            toast(_paidShort > 0
+                ? `✏️ 수정 완료 — 늘어난 ${fmt(_paidShort)}원은 미수로 남습니다` + voidMsg
+                : _autoCompleted
+                    ? '💚 수정 완료 — 단가 감소로 완납 처리되었습니다' + voidMsg
+                    : '✅ 납품 내역이 수정되었습니다' + voidMsg, 'var(--green)');
         }
     );
 }

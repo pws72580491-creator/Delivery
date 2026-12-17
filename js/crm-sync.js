@@ -218,10 +218,11 @@ async function _patchSharedOrder(wsId, orderId, patch) {
     try {
         const ref = firebase.database().ref(`workspaces/${wsId}/orders/${orderId}`);
         if (patch === null) {
-            await ref.remove();
+            // ★ v191: 응답이 오지 않는 상황(배·부두 등 약한 신호)에서도 멈추지 않게 타임아웃
+            await _withTimeout(ref.remove(), 8000, 'sharedOrder.remove');
         } else {
             // ★ v114: transaction으로 충돌 방지 + revision 증가 + ServerValue.TIMESTAMP
-            await ref.transaction(current => {
+            await _withTimeout(ref.transaction(current => {
                 if (!current) return current; // 삭제된 전표면 중단
                 return {
                     ...current,
@@ -229,7 +230,7 @@ async function _patchSharedOrder(wsId, orderId, patch) {
                     revision:  (current.revision || 0) + 1,
                     updatedAt: firebase.database.ServerValue.TIMESTAMP,
                 };
-            });
+            }), 8000, 'sharedOrder.transaction');
         }
         // _sharedOrdersCache 즉시 갱신
         if (patch === null) {
@@ -241,6 +242,24 @@ async function _patchSharedOrder(wsId, orderId, patch) {
         }
         return true;
     } catch(e) {
+        // ★ v191: 오프라인·타임아웃이면 사용자가 한 변경을 잃지 않게 화면에 반영하고 대기 큐에 넣는다
+        //   (다음 연결 때 자동으로 다시 보낸다). 권한 오류는 재시도해도 안 되므로 실패로 알린다.
+        const _denied = !!(e && (e.code === 'PERMISSION_DENIED' || /permission[_ -]?denied/i.test(String(e.message || ''))));
+        if (!_denied) {
+            if (patch === null) {
+                const idx = _sharedOrdersCache.findIndex(o => o.id === orderId);
+                if (idx >= 0) _sharedOrdersCache.splice(idx, 1);
+                if (typeof _queueSharedOrderDelete === 'function') _queueSharedOrderDelete(wsId, orderId);
+            } else {
+                const cached = _sharedOrdersCache.find(o => o.id === orderId);
+                if (cached) Object.assign(cached, patch);
+                const _retryOrder = cached || { id: orderId, _sharedWsId: wsId, ...patch };
+                if (typeof _queueSharedOrderPatchForRetry === 'function') _queueSharedOrderPatchForRetry(_retryOrder);
+            }
+            console.warn('[공유편집] 저장 지연 — 대기 큐에 보관:', e && e.message);
+            toast('⚠️ 공유 내역 저장이 지연됐습니다 — 연결되면 자동으로 다시 보냅니다', 'var(--orange)', 4000);
+            return true;
+        }
         console.error('[공유편집] Firebase 오류:', e);
         toast('❗ 공유 내역 저장 실패: ' + e.message, 'var(--red)', 4000);
         return false;

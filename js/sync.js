@@ -50,6 +50,27 @@ function _enqueueSharedOrder(wsId, ordersToQueue) {
     _updateSharedQueueBadge();
 }
 
+/** ★ v191: 공유 전표 쓰기가 실패(오프라인·타임아웃)했을 때 그 전표를 대기 큐에 보관 — 다음 연결 때 자동 재전송 */
+function _queueSharedOrderPatchForRetry(o) {
+    try {
+        if (!o || !o._sharedWsId || !o.id) return;
+        const clean = JSON.parse(JSON.stringify(o));
+        Object.keys(clean).forEach(k => { if (k.charAt(0) === '_') delete clean[k]; });
+        _enqueueSharedOrder(o._sharedWsId, [clean]);
+    } catch (e) { /* 큐 저장 실패는 기능을 막지 않는다 */ }
+}
+
+/** ★ v191: 공유 전표 삭제가 실패(오프라인·타임아웃)했을 때 삭제 예약을 대기 큐에 보관 */
+function _queueSharedOrderDelete(wsId, orderId) {
+    try {
+        const queue = _getSharedOrderQueue();
+        if (queue.some(it => it._delete && it.wsId === wsId && it.orderId === orderId)) return;
+        queue.push({ wsId, _delete: true, orderId, queuedAt: new Date().toISOString(), failCount: 0, retryAfter: null });
+        _saveSharedOrderQueue(queue);
+        _updateSharedQueueBadge();
+    } catch (e) { /* 큐 저장 실패는 기능을 막지 않는다 */ }
+}
+
 // ★ v114: 재시도 횟수 제한 제거 — 실패 항목은 dead 큐로 이동 후 사용자가 직접 재시도
 const _QUEUE_MAX_RETRIES = 5;          // 자동 재시도 최대 횟수 (초과 시 dead 큐로)
 const _QUEUE_RETRY_DELAYS = [5000, 15000, 60000, 300000, 600000]; // 5회 백오프
@@ -494,6 +515,24 @@ function _saveMySharedClients(arr) {
     }
 }
 
+// ★ v191: 거래처 이름을 바꿀 때 공개 목록(mySharedClients)과 서버 sharedClients도 새 이름으로 따라가게 한다.
+//   그대로 두면 ① 공개 체크가 풀린 것처럼 보이고 ② 상대방의 대납 전표 필터(allowedNames)가 옛 이름이라
+//   그 거래처의 대납 전표가 상대 화면에서 사라지며 ③ 상대가 옛 이름으로 다시 납품하면 목록이 갈라졌다.
+function _renameMySharedClient(oldName, newName) {
+    try {
+        if (!oldName || !newName || oldName === newName) return false;
+        const list = _normalizeMySharedClients(_getMySharedClients());
+        const i = list.indexOf(oldName);
+        if (i < 0) return false;
+        list[i] = newName;
+        const uniq = [...new Set(list.filter(Boolean))];
+        _saveMySharedClients(uniq);   // localStorage + 서버 sharedClients 함께 갱신
+        // 공유 설정 화면이 그려져 있으면 체크 표시를 새 이름 기준으로 다시 그린다
+        try { if (document.getElementById('sharedWsList')) renderSharedWsList(); } catch (e) {}
+        return true;
+    } catch (e) { return false; }
+}
+
 function renderSharedWsList() {
     const el = document.getElementById('sharedWsList');
     if (!el) return;
@@ -515,7 +554,7 @@ function renderSharedWsList() {
                     ${allClients.map(name => {
                         const checked = mySharedNames.includes(name);
                         return `<label style="display:flex;align-items:center;gap:8px;cursor:pointer;padding:3px 0;">
-                            <input type="checkbox" ${checked ? 'checked' : ''} data-share-name="${escapeAttr(name)}" onchange="toggleMySharedClient('${escapeAttr(name)}',this.checked)"
+                            <input type="checkbox" ${checked ? 'checked' : ''} data-share-name="${escapeHtml(name)}" onchange="toggleMySharedClient('${escapeAttr(name)}',this.checked)"
                                 style="width:16px;height:16px;accent-color:var(--accent);flex-shrink:0;">
                             <span style="font-size:13px;color:var(--text1);">${escapeHtml(name)}</span>
                         </label>`;
@@ -899,10 +938,12 @@ function _doConnect(id, auto=false) {
             if (typeof _flushCrmFailQueue === 'function') _flushCrmFailQueue().catch(() => {}); // ★ v114
 
             // 서버에 데이터가 있는지 (어느 키 하나라도)
+            // ★ v191: '전부 삭제' 표시도 서버 데이터로 본다 — 없으면 이 기기의 옛 목록을 다시 올려 삭제가 무효화된다
             const serverHasData = data && (
                 toArray(data.clients).length > 0 ||
                 toArray(data.orders).length > 0  ||
-                toArray(data.stockItems).length > 0
+                toArray(data.stockItems).length > 0 ||
+                !!data.clientsClearedAt || !!data.stockClearedAt
             );
             const localHasData = clients.length > 0 || orders.length > 0 || stockItems.length > 0;
 
@@ -938,6 +979,8 @@ function _doConnect(id, auto=false) {
                             writtenBy:  SESSION_ID,
                             version:    ver,  // ★ v99 fix: 충돌 감지용 version 포함
                         };
+                        // ★ v191: 빈 목록이면 삭제 표시(clientsClearedAt 등)를 함께 올린다
+                        _applyEmptyListMarkers(payload, payload.lastUpdated);
                         orders.forEach(o => { _putOrderUpdate(payload, o, _minifyOrder(o)); }); // ★ v164: 레거시 경량 전표는 items를 건드리지 않음
                         _deletedOrders.forEach(id => { payload['orders/' + id] = null; });
                         return payload;
@@ -972,21 +1015,37 @@ function _doConnect(id, auto=false) {
                         }
                     }
                 }
-                const newClients = toArray(data.clients).map(_normClientFromFb);
+                // ★ v191: 거래처·재고를 항목 단위로 병합한다 — 동시 수정이 통째로 지워지지 않게.
+                //   서버가 비어 있고 '전부 삭제' 표시가 있으면 그 삭제를 따른다(빈 배열 미저장 문제 대응).
+                const _srvMs = _parseTs(data.lastUpdated);
+                const _incClients = toArray(data.clients).map(_normClientFromFb);
+                // 서버에 해당 노드가 아예 없으면 예전처럼 로컬 목록을 그대로 둔다 (병합 상대가 없음)
+                const _clientsCleared = !_incClients.length && !!data.clientsClearedAt &&
+                    _parseTs(data.clientsClearedAt) >= clients.reduce((m, c) => Math.max(m, _clientTsOf(c)), 0);
+                const newClients = _clientsCleared ? []
+                    : (data.clients ? _mergeClientsById(_incClients, _srvMs) : clients);
+                const _incStock  = toArray(data.stockItems || []).map(normStock);
+                const _stockCleared = !_incStock.length && !!data.stockClearedAt &&
+                    _parseTs(data.stockClearedAt) >= stockItems.reduce((m, si) => Math.max(m, _stockTs(si)), 0);
+                const newStock = _stockCleared ? []
+                    : (data.stockItems ? _mergeStockById(_incStock, _srvMs) : stockItems);
                 const _rawOrders = _orderListFromFb(data.orders);        // ★ v164: 같은 id 중복 제거
                 const newOrders  = _overlayPendingOrders(_rawOrders);    // ★ v164: 업로드 전 로컬 변경 보존
                 _pendingAfterLoad = newOrders !== _rawOrders;
-                const newStock = toArray(data.stockItems || []).map(normStock);
 
                 clients    = newClients;
                 orders     = newOrders;
-                if (data.prices)       prices     = data.prices;
-                if (newStock.length)   stockItems = newStock;
+                if (data.prices)       prices     = _mergePricesFromServer(data.prices);
+                stockItems = newStock;   // ★ v191: 서버가 빈 재고면 내 로컬만 남기고(병합), 삭제 표시가 있으면 비운다
+                // 내가 지킨 항목이 있으면 서버 기준 hash로 두어 다음 동기화가 다시 올리게 한다
+                const _keptClients = clients.length !== _incClients.length || clients.some((c, i) => c !== _incClients[i]);
+                const _keptStock   = stockItems.length !== _incStock.length || stockItems.some((s, i) => s !== _incStock[i]);
+                if (_keptClients || _keptStock) _pendingAfterLoad = true;
 
-                lastHash.clients = dataHash(clients);
+                lastHash.clients = _keptClients ? dataHash(_incClients) : dataHash(clients);
                 lastHash.orders  = _pendingAfterLoad ? dataHash(_rawOrders) : dataHash(orders); // 미전송 변경이 있으면 서버 기준 hash
                 lastHash.prices  = dataHash(prices);
-                lastHash.stock   = dataHash(stockItems);
+                lastHash.stock   = _keptStock ? dataHash(_incStock) : dataHash(stockItems);
                 if (data.lastUpdated) localStorage.setItem('lastLocalUpdated', data.lastUpdated);
                 saveToLocal();
                 _fullRender();
@@ -1002,7 +1061,7 @@ function _doConnect(id, auto=false) {
                 orders.forEach(o => { ordersMap[o.id] = _minifyOrder(o); });
                 const ver = Math.max(Date.now(), (parseInt(localStorage.getItem('ws_version') || '0', 10) || 0) + 1); // ★ v183: 마지막으로 본 version보다 항상 크게
                 localStorage.setItem('ws_version', String(ver));
-                Promise.resolve().then(() => workspaceRef.update(_fbSanitize({
+                const _initPayload = {
                     clients:    clients.map(_minifyClient),
                     orders:     ordersMap,
                     prices,
@@ -1010,7 +1069,9 @@ function _doConnect(id, auto=false) {
                     lastUpdated: new Date().toISOString(),
                     writtenBy:  SESSION_ID,
                     version:    ver,
-                }, 'initialUpload'))).then(() => {
+                };
+                _applyEmptyListMarkers(_initPayload, _initPayload.lastUpdated); // ★ v191
+                Promise.resolve().then(() => workspaceRef.update(_fbSanitize(_initPayload, 'initialUpload'))).then(() => {
                     lastHash.clients = ch; lastHash.orders = oh; lastHash.prices = ph; lastHash.stock = sh;
                     setSyncStatus('online');
                     toast('☁️ 로컬 데이터를 서버에 업로드했습니다', 'var(--green)');

@@ -431,12 +431,38 @@ window.addEventListener('DOMContentLoaded', () => {
             _doConnect(savedWs, true);
             // 공유 워크스페이스 거래처 캐시 로드
             _loadSharedClientsFromWs();
-            // 내 sharedClients를 Firebase에 즉시 반영 (앱 시작 시 동기화)
-            // _normalizeMySharedClients: 혹시 남아있는 객체 구조를 string[]으로 정규화
+            // ── 내 sharedClients 반영 (★ v191) ──
+            // 예전엔 시작할 때마다 무조건 set(내 목록 또는 [])을 해서, 새 기기·재설치처럼 로컬이 비어 있는
+            // 첫 실행에 서버의 공개 목록이 지워졌다(상대방 대납 전표가 사라짐).
+            // → 로컬에 목록이 있을 때만 올리고, 없으면 서버 목록을 읽어 복원한다.
+            //   서버 반영은 사용자가 공유 설정을 실제로 바꿀 때(_saveMySharedClients)만 한다.
             const myShared = _normalizeMySharedClients(_getMySharedClients());
-            if (myShared.length) localStorage.setItem('mySharedClients', JSON.stringify(myShared));
-            firebase.database().ref(`workspaces/${savedWs}/sharedClients`)
-                .set(myShared.length ? myShared : []).catch(() => {});
+            const _scRef = firebase.database().ref(`workspaces/${savedWs}/sharedClients`);
+            if (myShared.length) {
+                localStorage.setItem('mySharedClients', JSON.stringify(myShared));
+                // 서버 목록이 이미 있으면 그대로 둔다(다른 기기의 최신 설정을 덮지 않게).
+                // 비어 있을 때만 이 기기의 목록으로 복구한다. — 평소 서버 반영은 사용자가 공유 설정을 바꿀 때만.
+                _withTimeout(_scRef.get(), 8000, 'sharedClients.get')
+                    .then(snap => {
+                        const raw = snap && snap.exists() ? snap.val() : null;
+                        const srv = raw ? toArray(raw).map(v => (typeof v === 'string' ? v : (v && v.name) || '')).filter(Boolean) : [];
+                        if (srv.length) return;
+                        _scRef.set(myShared).catch(() => {});
+                        diagLog('📤 공개 거래처 목록 복구', `${myShared.length}개 (내 기기 → 서버)`);
+                    })
+                    .catch(e => diagLog('⚠️ 공개 거래처 목록 조회 실패', String(e && e.message || e)));
+            } else {
+                _withTimeout(_scRef.get(), 8000, 'sharedClients.get')
+                    .then(snap => {
+                        const raw = snap && snap.exists() ? snap.val() : null;
+                        const srv = raw ? toArray(raw).map(v => (typeof v === 'string' ? v : (v && v.name) || '')).filter(Boolean) : [];
+                        if (!srv.length) return;
+                        localStorage.setItem('mySharedClients', JSON.stringify(srv));
+                        diagLog('📤 공개 거래처 목록 복원', `${srv.length}개 (서버 → 내 기기)`);
+                        try { if (document.getElementById('sharedWsList')) renderSharedWsList(); } catch (e) {}
+                    })
+                    .catch(e => diagLog('⚠️ 공개 거래처 목록 조회 실패', String(e && e.message || e)));
+            }
         });
     }
     // 자동 백업 체크
@@ -626,7 +652,7 @@ async function deleteAllMemoInView() {
     const clientNames = [...new Set(targets.map(o => o.clientName))].join(', ');
     if (!await customConfirm(`📋 현재 기간의 메모 ${targets.length}건을 모두 삭제할까요?\n\n대상: ${clientNames}`)) return;
     const now = new Date().toISOString();
-    targets.forEach(o => { o.note = ''; o.notePriority = 2; o.updatedAt = now; });
+    targets.forEach(o => { o.note = ''; o.notePriority = 2; o.updatedAt = now; _markDirtyOrder(o.id); }); // ★ v191: dirty 표시 누락 — 일괄삭제한 메모가 서버에서 되살아나던 문제
     _saveAndFlush();
     renderMemoView();
     renderOrders();
@@ -952,16 +978,18 @@ async function _flushSync() {
     const nowIso = new Date().toISOString();
     updates.lastUpdated = nowIso;
     updates.writtenBy   = SESSION_ID;
+    // ★ v191: 거래처·재고를 전부 지운 경우 — 빈 배열은 RTDB에 저장되지 않으므로 삭제 표시를 함께 올린다
+    _applyEmptyListMarkers(updates, nowIso);
     // ★ v99 fix: version 필드 포함 — _fbValueHandler의 stale 감지가 flushSync echo도 올바르게 처리
     // ★ v180/v190: debouncedSync와 동일하게 마지막으로 본 version보다 크게 올리고,
     //   실패/중단 시 원래대로 되돌린다(_bumpWsVersion·state.js 공통 헬퍼)
     const _restoreVer = _bumpWsVersion(updates);
     // ★ v164: orders 페이로드는 서버 조회(await) 이후 시점 기준이므로 hash도 그 시점 기준으로
     const ohFinal = ordersChanged ? dataHash(orders) : oh;
-    if (updates.clients)    lastHash.clients = ch;
-    if (ordersChanged)      lastHash.orders  = ohFinal;
-    if (updates.prices)     lastHash.prices  = ph;
-    if (updates.stockItems) lastHash.stock   = sh;
+    if ('clients' in updates)    lastHash.clients = ch;
+    if (ordersChanged)           lastHash.orders  = ohFinal;
+    if ('prices' in updates)     lastHash.prices  = ph;
+    if ('stockItems' in updates) lastHash.stock   = sh;
     debouncedSync.cancel(); // 대기 중인 debounce 취소 (중복 방지)
     diagLog('🔵 flushSync 시작', '백그라운드 진입 직전 비상 저장');
     // ★ v117: isConnected 끊김 감지 시 즉시 abort — 5초 대기 없이 hash 롤백 후 복귀 시 재시도
