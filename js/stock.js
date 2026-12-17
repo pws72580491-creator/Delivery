@@ -1072,7 +1072,10 @@ function saveStockItem() {
                 reason:'등록 시 오늘 납품 자동 반영', date: today, at: new Date().toISOString() });
         }
 
-        stockItems.push(normStock({ id:_uid(), name, qty:finalQty, unit, low, danger, note, log: initLog }));
+        const newStockItem = normStock({ id:_uid(), name, qty:finalQty, unit, low, danger, note, log: initLog });
+        stockItems.push(newStockItem);
+        // ★ v191p2: 방금 등록한 품목은 다른 기기의 '전부 삭제' 표시가 뒤늦게 도착해도 지우지 않는다
+        _markLocalNewItem('stock', newStockItem.id);
 
         if (stockAutoDeduct && todayAutoOut > 0) {
             toast(`✅ 품목 등록 완료 (오늘 출고 ${fmt(todayAutoOut)}${unit} 자동 반영 → 잔고 ${fmt(finalQty)}${unit})`, 'var(--green)');

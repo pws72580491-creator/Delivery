@@ -556,6 +556,11 @@ let _connectedRef     = null;  // .info/connected ref
 let _connectedHandler = null;  // .info/connected 핸들러
 let _workspaceHandler = null;  // workspaceRef value 핸들러
 let _initialLoadDone = false;  // 전역 선언 — _fbValueHandler에서 접근 가능
+// ★ v191p2: 워크스페이스가 있는데 서버 초기 스냅샷(.get)을 한 번도 받지 못한 상태.
+//   _initialLoadDone은 리스너를 살리려고 실패해도 true로 두지만, 이 값이 true인 동안은
+//   로컬 전표가 경량본(완납 3개월 초과 제외)이므로 '전체 로드 완료'로 판정하면 안 된다
+//   (그 상태의 백업이 partial:false로 기록돼 옛 전표가 빠진 파일이 정상 백업처럼 보였음).
+let _initialLoadFailed = false;
 const SESSION_ID = Math.random().toString(36).slice(2);
 let lastHash = { clients:'', orders:'', prices:'', stock:'' };
 
@@ -772,6 +777,33 @@ function _mergeById(incoming, localList, keyOf, tsOf, serverMs) {
 }
 function _clientKeyOf(c) { return (c && c.id != null) ? String(c.id) : null; }
 function _clientTsOf(c)  { return c ? _parseTs(c.updatedAt || c.createdAt) : 0; }
+
+// ★ v191p2: '전부 삭제' 표시(clientsClearedAt/stockClearedAt)와 항목 시각의 경계 처리
+//   아래 세 경우는 '지우지 않는' 쪽으로 판단해, 새로 만든 항목이 의도치 않게 사라지지 않게 한다.
+//   · 로컬 저장 시각이 '분' 단위(16자)로 잘려 같은 분에 만든 항목이 삭제 표시보다 조금 앞설 수 있음(1분 유예)
+//   · 옛 백업에서 가져온 항목은 시각 정보가 아예 없음
+//   · 이 기기에서 방금 만든 항목은 아직 서버에 올라가기 전임
+//   (삭제 표시를 따라야 하는 항목은 그대로 지운다 — 확실히 오래된 항목만 지운다)
+const _CLEAR_GRACE_MS = 60 * 1000;
+const _localNewIds = { clients: new Set(), stock: new Set() };   // 이번 실행에서 이 기기가 새로 만든 항목 id
+function _markLocalNewItem(kind, id) {
+    const set = _localNewIds[kind];
+    if (set && id != null) set.add(String(id));
+}
+function _isLocalNewItem(kind, id) {
+    const set = _localNewIds[kind];
+    return !!(set && id != null && set.has(String(id)));
+}
+function _survivesClear(tsMs, clearMs, kind, id) {
+    if (!clearMs) return true;                 // 삭제 표시가 없으면 지우지 않음
+    if (_isLocalNewItem(kind, id)) return true; // 이 기기에서 방금 만든 항목
+    if (!tsMs) return true;                     // 시각 없는 옛 항목은 삭제 표시로 지우지 않음
+    return tsMs > clearMs - _CLEAR_GRACE_MS;    // 같은 분(1분 이내) 경계도 살림
+}
+// 삭제 표시 시각보다 확실히 오래된 항목만 남기고 거른다
+function _filterClearedList(list, clearMs, tsOf, kind) {
+    return (list || []).filter(it => _survivesClear(tsOf(it), clearMs, kind, it && it.id));
+}
 function _mergeClientsById(incoming, serverMs) { return _mergeById(incoming, clients,     _clientKeyOf, _clientTsOf, serverMs); }
 function _mergeStockById(incoming, serverMs)   { return _mergeById(incoming, stockItems,  _clientKeyOf, _stockTs,    serverMs); }
 // 단가는 이름→가격 사전이라 삭제 추적이 없다 — 서버 값을 먼저 쓰고 내게만 있는 품목 단가를 덧붙인다
@@ -833,6 +865,8 @@ function _fbValueHandler(snap) {
         if (!_initialLoadDone) return;  // 초기 .get() 처리 전 차단
         if (_connectGuard)     return;  // 초기 연결 중 레이스 컨디션 차단
         if (d.writtenBy === SESSION_ID) return; // 자기 자신이 올린 echo 차단
+        // ★ v191p2: 서버 스냅샷을 실제로 받았으니 '초기 로드 실패' 상태를 푼다 — 이제 전체 로드로 본다
+        if (typeof _initialLoadFailed !== 'undefined') _initialLoadFailed = false;
 
         // ★ version 기반 충돌 감지: 서버 version이 로컬보다 낮으면 stale 수신 무시
         // 단, CRM/공유납품 경로의 writtenBy가 있는 경우 version 체크 완전 우회
@@ -926,10 +960,14 @@ function _fbValueHandler(snap) {
             }
         } else if (d.clientsClearedAt) {
             // ★ v191: 다른 기기에서 '전부 삭제'한 경우 (빈 배열은 저장되지 않으므로 표시로 전달됨)
-            const _cMs = _parseTs(d.clientsClearedAt);
-            const _localNewest = clients.reduce((m, c) => Math.max(m, _clientTsOf(c)), 0);
-            if (clients.length && _cMs >= _localNewest) {
-                clients = []; lastHash.clients = dataHash([]); changed = true;
+            // ★ v191p2: 같은 분에 만든 항목·시각 없는 옛 항목·이 기기에서 방금 만든 항목은 살린다
+            const kept = _filterClearedList(clients, _parseTs(d.clientsClearedAt), _clientTsOf, 'clients');
+            if (kept.length !== clients.length) { clients = kept; changed = true; }
+            if (kept.length) {
+                // 서버는 이 목록을 '비어 있음'으로 보고 있다 — 살아남은 항목은 다음 동기화에서 다시 올린다
+                // (【즉시 해제】 다음 업로드가 clientsClearedAt:null을 함께 보내 삭제 표시를 지운다)
+                lastHash.clients = dataHash([]);
+                _needUpload = true;
             }
         }
         if (d.orders) {
@@ -962,10 +1000,12 @@ function _fbValueHandler(snap) {
             }
         } else if (d.stockClearedAt) {
             // ★ v191: 다른 기기에서 재고를 전부 삭제한 경우
-            const _sMs = _parseTs(d.stockClearedAt);
-            const _localNewest = stockItems.reduce((m, si) => Math.max(m, _stockTs(si)), 0);
-            if (stockItems.length && _sMs >= _localNewest) {
-                stockItems = []; lastHash.stock = dataHash([]); changed = true;
+            // ★ v191p2: 거래처와 같은 규칙 — 새로 만든·시각 없는 항목은 살린다
+            const kept = _filterClearedList(stockItems, _parseTs(d.stockClearedAt), _stockTs, 'stock');
+            if (kept.length !== stockItems.length) { stockItems = kept; changed = true; }
+            if (kept.length) {
+                lastHash.stock = dataHash([]);
+                _needUpload = true;
             }
         }
         if (changed) {
@@ -977,6 +1017,8 @@ function _fbValueHandler(snap) {
         } else if (_pricesChanged) {
             saveToLocal(); // ★ v164: prices만 바뀐 경우에도 로컬에 반영 (예전엔 저장이 빠져 재시작 시 되돌아갔음)
         }
+        // ★ v191p2: 화면 변화는 없지만 서버 목록을 다시 맞춰야 하는 경우(삭제 표시 위에 살린 항목)
+        if (!changed && _needUpload) debouncedSync();
     } catch(e) {
         console.error('[_fbValueHandler] 처리 중 오류:', e);
         // 오류가 발생해도 리스너는 유지됨 — 다음 이벤트에서 재시도

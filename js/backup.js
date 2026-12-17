@@ -186,6 +186,8 @@ async function _backupReadAll() {
 //   이때 백업을 뜨면 옛 전표가 빠진 '부분 백업'이 만들어지고, 나중에 그 백업을 복원하면 서버의 옛 전표가 지워졌다.
 function _isDataFullyLoaded() {
     if (typeof _connectGuard !== 'undefined' && _connectGuard) return false;
+    // ★ v191p2: 서버 초기 스냅샷을 한 번도 못 받았으면(연결 실패·오프라인) 로컬은 경량본이다 → 전체 로드 아님
+    if (typeof _initialLoadFailed !== 'undefined' && _initialLoadFailed === true) return false;
     if (typeof _initialLoadDone !== 'undefined' && _initialLoadDone === true) return true;
     return !localStorage.getItem('workspaceId');   // 순수 오프라인(워크스페이스 없음)은 로컬이 전체
 }

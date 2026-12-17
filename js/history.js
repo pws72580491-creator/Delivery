@@ -823,6 +823,55 @@ function saveClientEditFromHistory() {
 }
 
 // ─── 전표 수정 ───
+// ★ v191p2: 전표를 '수정'해 저장할 때 품목별 실제 재고 변동량(deducted)을 보존·갱신한다.
+//   예전엔 편집 화면의 품목을 다시 만들면서 name/qty/price/total만 담아 deducted가 사라졌고,
+//   재고가 모자라 일부만 차감된 전표(재고 5개에서 10개 납품 → deducted:-5)를 한 번만 수정해도
+//   그 뒤 삭제할 때 주문 수량(10)을 복구해 재고가 과복구됐다.
+//   · deducted가 없던 품목은 주문 수량이 곧 실제 변동이었던 것으로 본다(기존 동작과 동일)
+//   · 이번 수정으로 재고가 더/덜 움직였으면(adjMap) 그만큼을 품목별로 나눠 담는다
+//   · 정상 차감(−qty)과 같아지면 기록하지 않는다(_minifyItem 규칙과 동일 — 저장 용량 절약)
+function _applyOeditDeducted(rows, oldItems, adjMap) {
+    const r6 = v => Math.round(v * 1e6) / 1e6;
+    const keyOf = it => normItemName((it && it.name) || '');
+    const oldByKey = {};
+    (oldItems || []).forEach(it => { const k = keyOf(it); (oldByKey[k] = oldByKey[k] || []).push(it); });
+    const newByKey = {};
+    rows.forEach(r => { const k = keyOf(r); (newByKey[k] = newByKey[k] || []).push(r); });
+    Object.keys(newByKey).forEach(k => {
+        const olds = oldByKey[k] || [];
+        const news = newByKey[k];
+        const adj  = Number((adjMap || {})[k]) || 0;   // 이번 수정으로 실제 움직인 재고량 (음수 = 더 차감)
+        // 옛 품목과 같은 순서로 짝지어 '되돌릴 수량'을 물려준다 (짝이 없는 새 품목은 주문 수량)
+        const base = news.map((r, i) => (i < olds.length) ? _itemStockQty(olds[i]) : (Number(r.qty) || 0));
+        // 되돌릴 수량 합계는 '옛 합계 − 이번 변동'이어야 한다 — 차이는 수량이 바뀐 품목에 우선 담는다
+        const oldSum = olds.reduce((s, it) => s + _itemStockQty(it), 0);
+        const newSum = base.reduce((s, v) => s + v, 0);
+        let rest = r6(oldSum - adj - newSum);
+        if (rest !== 0) {
+            // 수량이 실제로 바뀐 품목에 우선 담는다(바뀜 폭 비중) — 없으면 주문 수량 비중
+            const w = news.map((r, i) => {
+                const before = (i < olds.length) ? (Number(olds[i].qty) || 0) : 0;
+                return Math.abs((Number(r.qty) || 0) - before);
+            });
+            let wSum = w.reduce((s, v) => s + v, 0);
+            const weight = wSum > 0 ? w : news.map(r => Math.abs(Number(r.qty) || 0));
+            if (wSum === 0) wSum = weight.reduce((s, v) => s + v, 0);
+            news.forEach((r, i) => {
+                const share = wSum > 0 ? weight[i] / wSum : 1 / news.length;
+                const add   = (i === news.length - 1) ? rest : r6(rest * share);
+                base[i] = r6(base[i] + add);
+                rest    = r6(rest - add);
+            });
+        }
+        news.forEach((r, i) => {
+            const ded = r6(-base[i]);
+            if (ded !== -Number(r.qty)) r.deducted = ded;
+            else delete r.deducted;
+        });
+    });
+    return rows;
+}
+
 let _oeditItems = [];   // 현재 편집 중인 품목 배열
 let _oeditIsReturn = false; // 현재 편집 중인 전표가 반품/회수 전표인지 (수량 입력 UI 부호 처리용)
 
@@ -1017,10 +1066,8 @@ async function saveOrderEdit() {
             total: (Number(it.qty)||0) * (Number(it.price)||0)
         }));
         const total = items.reduce((s, it) => s + it.total, 0);
-        const patch = { date, items, total, note };
         const oeditSw = document.getElementById('oeditVoidSwitch');
         const newIsVoidShared = oeditSw ? oeditSw.dataset.void === '1' : !!o.isVoid;
-        patch.isVoid = newIsVoidShared;
         const wasVoidShared = !!o.isVoid;
         // ★ v190: 반품/회수의 '재고 입고' 여부·사유 변경 반영
         const wasNoStockS = !!(o.isReturn && o.noStock);
@@ -1028,43 +1075,63 @@ async function saveOrderEdit() {
         if (o.isReturn) {
             const _c = document.getElementById('oeditReturnStock'), _r = document.getElementById('oeditReturnReason');
             if (_c) newNoStockS = !_c.checked;
-            patch.noStock = newNoStockS ? true : null;
-            if (_r) patch.returnReason = _r.value || null;
         }
         const oldItemsShared = [...(o.items||[])]; // Firebase 저장 전에 수정 전 품목 스냅샷 확보
         items.forEach(it => { if (it.price > 0) prices[it.name] = it.price; });
+
+        // ── 자동 재고 보정 계획 (수정 전후 수량 차이 반영) ──
+        // ★ v166: '재고에 반영돼 있는 수량'을 기준으로 계산한다 — 내거래면 그 전표 수량만큼 차감돼 있고, 타인거래면 0.
+        //   수정 전 상태(oldMap)와 수정 후 상태(newMap)의 차이만큼만 보정하므로 내거래↔타인거래를 몇 번 왕복해도 재고가 어긋나지 않는다.
+        // ★ v191p2: 실제 재고 반영은 저장 성공 후에 하지만, patch의 deducted에 넣어야 하므로 '계산'은 먼저 해 둔다.
+        const sharedStockAdj = {};
+        const sharedAdjPlan  = [];
+        const doStockShared  = stockAutoDeduct && !(wasVoidShared && newIsVoidShared) && !(wasNoStockS && newNoStockS);
+        const reasonLabelShared = wasVoidShared ? '타인거래→내거래 전환반영' : (newIsVoidShared ? '내거래→타인거래 전환복구' : (wasNoStockS !== newNoStockS ? '회수 재고반영 변경' : '공유대납수정보정'));
+        if (doStockShared) {
+            const oldMap = {};
+            if (!wasVoidShared && !wasNoStockS) {
+                oldItemsShared.forEach(it => {
+                    const key = normItemName(it.name);
+                    oldMap[key] = (oldMap[key]||0) + (Number(it.qty)||0);
+                });
+            }
+            const newMap = {};
+            if (!newIsVoidShared && !newNoStockS) {
+                items.forEach(it => {
+                    const key = normItemName(it.name);
+                    newMap[key] = (newMap[key]||0) + (Number(it.qty)||0);
+                });
+            }
+            const allKeys = new Set([...Object.keys(oldMap), ...Object.keys(newMap)]);
+            allKeys.forEach(key => {
+                const diff = (newMap[key]||0) - (oldMap[key]||0);
+                if (diff === 0) return;
+                const itemName = (items.find(it=>normItemName(it.name)===key)||oldItemsShared.find(it=>normItemName(it.name)===key)||{}).name||key;
+                const si = findStockByName(itemName);
+                if (!si) return;
+                const actual = Math.max(0, si.qty - diff) - si.qty;   // 재고가 모자라면 실제 변동은 더 작다
+                if (actual !== 0) sharedStockAdj[key] = (sharedStockAdj[key] || 0) + actual;
+                sharedAdjPlan.push({ itemName, diff });
+            });
+        }
+
+        // ★ v191p2: deducted(실제 재고 변동량)를 보존·갱신해 함께 저장한다
+        const patch = { date, items: _applyOeditDeducted(items, oldItemsShared, sharedStockAdj), total, note };
+        patch.isVoid = newIsVoidShared;
+        if (o.isReturn) {
+            patch.noStock = newNoStockS ? true : null;
+            const _r2 = document.getElementById('oeditReturnReason');
+            if (_r2) patch.returnReason = _r2.value || null;
+        }
         const ok = await _patchSharedOrder(foundEdit.sharedWsId, id, patch);
         if (ok) {
-            // ── 자동 재고 보정 (수정 전후 수량 차이 반영) — 저장 성공 후에만 적용 ──
-            // ★ v166: '재고에 반영돼 있는 수량'을 기준으로 계산한다 — 내거래면 그 전표 수량만큼 차감돼 있고, 타인거래면 0.
-            //   수정 전 상태(oldMap)와 수정 후 상태(newMap)의 차이만큼만 보정하므로 내거래↔타인거래를 몇 번 왕복해도 재고가 어긋나지 않는다.
-            if (stockAutoDeduct && !(wasVoidShared && newIsVoidShared) && !(wasNoStockS && newNoStockS)) {
-                const oldMap = {};
-                if (!wasVoidShared && !wasNoStockS) {
-                    oldItemsShared.forEach(it => {
-                        const key = normItemName(it.name);
-                        oldMap[key] = (oldMap[key]||0) + (Number(it.qty)||0);
-                    });
-                }
-                const newMap = {};
-                if (!newIsVoidShared && !newNoStockS) {
-                    items.forEach(it => {
-                        const key = normItemName(it.name);
-                        newMap[key] = (newMap[key]||0) + (Number(it.qty)||0);
-                    });
-                }
-                const allKeys = new Set([...Object.keys(oldMap), ...Object.keys(newMap)]);
-                const reasonLabelShared = wasVoidShared ? '타인거래→내거래 전환반영' : (newIsVoidShared ? '내거래→타인거래 전환복구' : (wasNoStockS !== newNoStockS ? '회수 재고반영 변경' : '공유대납수정보정'));
-                allKeys.forEach(key => {
-                    const oldQty = oldMap[key]||0;
-                    const newQty = newMap[key]||0;
-                    const diff   = newQty - oldQty;
-                    if (diff === 0) return;
-                    const itemName = (items.find(it=>normItemName(it.name)===key)||oldItemsShared.find(it=>normItemName(it.name)===key)||{}).name||key;
-                    const si = findStockByName(itemName);
+            // ── 자동 재고 보정 — 저장 성공 후에만 적용 ──
+            if (sharedAdjPlan.length) {
+                sharedAdjPlan.forEach(plan => {
+                    const si = findStockByName(plan.itemName);
                     if (!si) return;
                     const before = si.qty;
-                    si.qty = Math.max(0, before - diff);
+                    si.qty = Math.max(0, before - plan.diff);
                     const actual = si.qty - before;
                     (si.log = si.log||[]).unshift({
                         type: 'edit_adj', qty: actual, before, after: si.qty,
@@ -1105,6 +1172,7 @@ async function saveOrderEdit() {
     //   · 수정 전 상태(oldMap)와 수정 후 상태(newMap)의 차이만큼만 보정
     //   → 내거래→타인거래: 차감분을 되돌려 복구, 타인거래→내거래: 새 수량 전체 차감, 몇 번 왕복해도 재고가 어긋나지 않음.
     //   (예전엔 내거래→타인거래 때 복구를 안 해서, 왕복하면 두 번 차감됐음)
+    const _oeditStockAdj = {};   // ★ v191p2: 이번 수정으로 실제 움직인 재고량 { 정규화이름: 변동 }
     if (stockAutoDeduct && !o.delegatedBy && !(wasVoid && newIsVoid) && !(wasNoStock && newNoStock)) {
         // 수정 전 품목 맵 { 정규화된이름: qty } — 타인거래였다면 반영된 적 없으므로 비워둠
         const oldMap = {};
@@ -1138,6 +1206,7 @@ async function saveOrderEdit() {
             // diff > 0 → 추가 납품 → 재고 감소 / diff < 0 → 수량 감소 → 재고 증가
             si.qty = Math.max(0, before - diff);
             const actual = si.qty - before;
+            if (actual !== 0) _oeditStockAdj[key] = (_oeditStockAdj[key] || 0) + actual;
             // 수정보정은 증가/감소 모두 'edit_adj' 사용
             // 'in' 사용 시 입고 통계 오염 및 refreshStockCarryover todayIn 이중 합산 문제 발생
             const logType = 'edit_adj';
@@ -1151,12 +1220,13 @@ async function saveOrderEdit() {
         // 재고 갱신은 아래 공통 처리에서
     }
 
-    const items = _oeditItems.map(it => ({
+    // ★ v191p2: deducted(실제 재고 변동량)를 보존하고 이번 수정의 재고 보정분을 반영한다
+    const items = _applyOeditDeducted(_oeditItems.map(it => ({
         name:  (it.name||'').trim(),
         qty:   Number(it.qty)   || 0,
         price: Number(it.price) || 0,
         total: (Number(it.qty)||0) * (Number(it.price)||0)
-    }));
+    })), o.items, _oeditStockAdj);
     const total = items.reduce((s, it) => s + it.total, 0);
 
     o.date  = date;

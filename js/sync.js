@@ -816,6 +816,7 @@ function _doConnect(id, auto=false) {
         // isConnected는 .get() 성공 후에 true로 설정 (조기 설정 방지)
         isConnected = false;
         _initialLoadDone = false;  // 재연결 시 초기화
+        _initialLoadFailed = false; // ★ v191p2: 새 연결 시도 — 성공하면 아래에서 '전체 로드 완료'로 판정된다
         _connectGuard    = true;   // ★ Problem 1: .get() 완료 전까지 리스너 차단
         _syncGuard       = false;  // 재연결 시 가드 초기화
         setSyncStatus('syncing');
@@ -1020,15 +1021,12 @@ function _doConnect(id, auto=false) {
                 const _srvMs = _parseTs(data.lastUpdated);
                 const _incClients = toArray(data.clients).map(_normClientFromFb);
                 // 서버에 해당 노드가 아예 없으면 예전처럼 로컬 목록을 그대로 둔다 (병합 상대가 없음)
-                const _clientsCleared = !_incClients.length && !!data.clientsClearedAt &&
-                    _parseTs(data.clientsClearedAt) >= clients.reduce((m, c) => Math.max(m, _clientTsOf(c)), 0);
-                const newClients = _clientsCleared ? []
-                    : (data.clients ? _mergeClientsById(_incClients, _srvMs) : clients);
+                // ★ v191p2: '전부 삭제' 표시가 있으면 그 표시를 따라 지우되, 같은 분에 만든·시각 없는·방금 만든 항목은 살린다
+                const newClients = data.clients ? _mergeClientsById(_incClients, _srvMs)
+                    : (data.clientsClearedAt ? _filterClearedList(clients, _parseTs(data.clientsClearedAt), _clientTsOf, 'clients') : clients);
                 const _incStock  = toArray(data.stockItems || []).map(normStock);
-                const _stockCleared = !_incStock.length && !!data.stockClearedAt &&
-                    _parseTs(data.stockClearedAt) >= stockItems.reduce((m, si) => Math.max(m, _stockTs(si)), 0);
-                const newStock = _stockCleared ? []
-                    : (data.stockItems ? _mergeStockById(_incStock, _srvMs) : stockItems);
+                const newStock = data.stockItems ? _mergeStockById(_incStock, _srvMs)
+                    : (data.stockClearedAt ? _filterClearedList(stockItems, _parseTs(data.stockClearedAt), _stockTs, 'stock') : stockItems);
                 const _rawOrders = _orderListFromFb(data.orders);        // ★ v164: 같은 id 중복 제거
                 const newOrders  = _overlayPendingOrders(_rawOrders);    // ★ v164: 업로드 전 로컬 변경 보존
                 _pendingAfterLoad = newOrders !== _rawOrders;
@@ -1120,6 +1118,9 @@ function _doConnect(id, auto=false) {
             diagLog('⚠️ 최초 연결 실패/타임아웃', String(err && err.message || err));
             _connectGuard    = false; // 실패해도 리스너 차단 해제
             _initialLoadDone = true; // 실패해도 리스너는 활성화
+            // ★ v191p2: 다만 '서버 스냅샷을 받은 적 없음'을 따로 남긴다 — 이 상태의 로컬은 경량본이라
+            //   백업을 뜨면 옛 전표가 빠진 부분 백업이 되므로 _isDataFullyLoaded()가 false를 돌려줘야 한다.
+            _initialLoadFailed = true;
             console.error('Firebase 연결 실패:', err);
             // ★ v158 fix: 이 조회는 로컬↔서버 중 뭐가 최신인지 판단하기 위한 1회성 조회일 뿐이다.
             // .info/connected가 이미 true를 보고했다면(=소켓 자체는 정상) 이 조회 하나가 느렸다는

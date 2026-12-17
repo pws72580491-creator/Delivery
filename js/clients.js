@@ -49,7 +49,10 @@ function saveClient() {
             }
         }
     } else {
-        clients.push({ id:_uid(), name, phone, address, note, isHidden:false, createdAt:new Date().toISOString(), updatedAt:new Date().toISOString() });
+        const newClient = { id:_uid(), name, phone, address, note, isHidden:false, createdAt:new Date().toISOString(), updatedAt:new Date().toISOString() };
+        clients.push(newClient);
+        // ★ v191p2: 방금 만든 거래처는 다른 기기의 '전부 삭제' 표시가 뒤늦게 도착해도 지우지 않는다
+        _markLocalNewItem('clients', newClient.id);
         // ★ 로컬 변경 시각 갱신 → Firebase 리스너가 구 서버 데이터로 덮어쓰는 경쟁 방지
         _localWriteTime = Date.now();
         toast('✅ 거래처 등록 완료', 'var(--green)');
