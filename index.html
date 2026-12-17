@@ -13,7 +13,7 @@
     <meta name="apple-mobile-web-app-title" content="납품관리">
     <link rel="apple-touch-icon" href="./icon-192.png">
     <link rel="manifest" href="./manifest.json">
-    <title>납품 관리 Pro v190</title>
+    <title>납품 관리 Pro v191</title>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js" defer></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js" defer></script>
     <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-app-compat.js" defer></script>
@@ -62,7 +62,7 @@
             <div class="logo-icon">📦</div>
             <div>
                 <div class="logo-text">납품 관리 Pro</div>
-                <div class="logo-sub">v190 · PWA 앱 설치 지원</div>
+                <div class="logo-sub">v191 · PWA 앱 설치 지원</div>
             </div>
         </div>
         <div class="header-btns">
@@ -649,7 +649,7 @@
     <div class="card">
         <div class="card-title">앱 정보</div>
         <div style="font-size:13px;color:var(--text2);line-height:2;margin-bottom:12px;">
-            버전: <strong style="color:var(--accent);">v190</strong> &nbsp;·&nbsp; PWA 앱 설치 지원<br>
+            버전: <strong style="color:var(--accent);">v191</strong> &nbsp;·&nbsp; PWA 앱 설치 지원<br>
             거래처: <span id="infoClients">0</span>개 &nbsp;·&nbsp;
             납품내역: <span id="infoOrders">0</span>건
         </div>
@@ -663,7 +663,11 @@
             <div id="changelogList" style="display:flex;flex-direction:column;gap:6px;">
                 <!-- 현재 버전 -->
                 <div class="changelog-item">
-                    <span class="changelog-ver" style="color:var(--green);">v190</span>
+                    <span class="changelog-ver" style="color:var(--green);">v191</span>
+                    <span class="changelog-desc">데이터가 사라지거나 금액·재고가 틀어지던 문제 15건을 코드 대조로 확인해 모두 수정. ① 샘플 데이터가 한 번의 탭으로 실제 거래처를 서버까지 덮어쓰던 것 → 2단계 확인 + 덮어쓰기 직전 자동 백업. ② 앱을 켤 때마다 공개 거래처 설정(sharedClients)을 빈 목록으로 덮어써 새 기기에서 상대방 대납 전표가 사라지던 문제 → 로컬이 비어 있으면 서버 목록을 복원하고, 설정을 실제로 바꿀 때만 서버에 반영. ③ 오프라인에서 지운·고친 전표 표시(dirty/deleted)가 앱을 닫으면 사라져 지운 전표가 되살아나던 문제 → 기기에 저장해 두고 업로드가 실제로 성공한 뒤에만 해제. ④ 초기 동기화 전(부분 로드) 자동 백업 → 동기화 완료 후에만 만들고, 부분 백업을 복원할 때는 백업에 없는 옛 전표를 지우지 않음. ⑤ 공유 거래처 납품이 서버 응답을 무한정 기다려 전표·재고가 유실되던 문제 → 8초 타임아웃 + 실패 시 오프라인 대기 큐로 보관(전체완납·완납취소·공유 수정·삭제 포함). ⑥ 완납 전표를 금액 늘려 수정하면 늘어난 차액이 미수로 남도록(예전엔 다 받은 것으로 기록). ⑦ 재고 5개에서 10개 납품 후 삭제하면 재고가 10개가 되던 문제 → 실제 차감된 5개만 복구. ⑧ 남이 대납한 전표를 내 쪽에서 수정·삭제할 때 내 재고가 움직이던 문제 수정. ⑨⑩ 거래처·단가·재고를 서버에서 받을 때 항목 단위로 병합하고, 전부 삭제(빈 배열)가 다른 기기에도 전달되게 삭제 시각 표시 추가. ⑪ 메모 일괄삭제가 동기화 표시를 빠뜨려 메모가 되살아나던 문제. ⑫ 백업 복원 업로드가 실패하면 실시간 수신이 끊긴 채 남던 문제(실패해도 반드시 재등록). ⑬ 거래처명을 바꾸면 공개 목록도 새 이름으로 따라가게. ⑭ 엑셀 일별·월별 정산서에서 미수 건에 '현금'이 찍히던 오표기(실제 수금이 있을 때만 표기). ⑮ 이름에 따옴표가 들어간 거래처의 공유 체크 표시 어긋남 보정.</span>
+                </div>
+                <div class="changelog-item">
+                    <span class="changelog-ver">v190</span>
                     <span class="changelog-desc">반품/회수 기능 보완 3가지. ① 재고 반영 선택 — 납품 확정 창에서 "반품/회수"를 켜면 나오는 상자에서 "회수한 물건을 재고에 다시 입고"를 끄면 재고는 그대로 두고 금액만 차감합니다(파손·폐기 등 판매할 수 없는 물건). 사유를 "파손·품질 불량"·"유통기한"으로 고르면 자동으로 꺼지며 다시 켤 수 있습니다. 재고에 입고하지 않은 회수는 삭제할 때 재고 확인을 묻지 않고, 🔄 재고 재계산에서도 제외되며, 일보 Excel의 재고 수식도 맞게 계산됩니다. ② 회수 사유·원 납품 전표·메모 — 사유(파손·품질 불량 / 유통기한 / 오배송·주문 착오 / 단순 변심 / 기타), 같은 거래처의 최근 90일 납품 중 원 납품 전표(선택), 메모를 남길 수 있고 내역 카드·상세 창에 "사유 · 재고 미반영 · 원 납품 날짜(품목·금액)"로 표시되며 엑셀 내보내기에 회수사유·재고반영·원납품일 열이 추가됩니다. 수정 창에서 재고 입고 여부와 사유를 나중에 바꿀 수 있고, 바꾸면 이 전표 수량만큼 재고를 더하거나 빼서 맞춥니다(이력 "회수 재고반영 변경"). ③ 내역 탭 필터에 "↩ 반품만" 추가.</span>
                 </div>
                 <div class="changelog-item">
