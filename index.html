@@ -219,8 +219,10 @@
         </div>
         <div class="form-group">
             <label class="form-label">품목명</label>
-            <input type="text" class="form-input" id="itemName" placeholder="품목명" autocomplete="new-password" autocorrect="off" autocapitalize="off" spellcheck="false" oninput="onItemNameInput(this.value)"
+            <input type="text" class="form-input" id="itemName" placeholder="품목명" list="itemDatalist" autocomplete="new-password" autocorrect="off" autocapitalize="off" spellcheck="false" oninput="onItemNameInput(this.value)"
                    enterkeyhint="next">
+            <!-- ★ v190p2: 과거 품목명 자동완성 (form.js updateItemDatalist가 이 목록을 채운다) -->
+            <datalist id="itemDatalist"></datalist>
             <div class="price-hint" id="priceHint"></div>
         </div>
         <div class="input-row" style="margin-bottom:12px;">
@@ -1909,7 +1911,7 @@
 <div class="modal-overlay" id="orderEditModal">
     <div class="modal-sheet">
         <div class="modal-handle"></div>
-        <div class="modal-title">✏️ 납품 내역 수정</div>
+        <div class="modal-title" id="orderEditTitle">✏️ 납품 내역 수정</div>
         <input type="hidden" id="oeditOrderId">
         <div class="form-group">
             <label class="form-label">거래처</label>
@@ -1924,7 +1926,7 @@
         <div class="oedit-add-row">
             <div class="form-group" style="flex:2;min-width:0;">
                 <label class="form-label">품목명</label>
-                <input type="text" class="form-input" id="oeditNewName" placeholder="품목명" autocomplete="off"
+                <input type="text" class="form-input" id="oeditNewName" placeholder="품목명" list="itemDatalist" autocomplete="off"
                     enterkeyhint="next"
                     onkeydown="if(event.key==='Enter'){event.preventDefault();document.getElementById('oeditNewQty').focus();}">
             </div>

@@ -10,6 +10,7 @@
     --border:     #2c2c42;
     --border-s:   #3a3a55;
     --accent:     #7b6ef6;
+    --accent-rgb: 123,110,246;   /* ★ v190p2: 반투명 강조 배경·테두리용 (rgba(var(--accent-rgb), .2)) */
     --accent-h:   #9d94ff;
     --accent-dim: rgba(123,110,246,.12);
     --green:      #20c05c;
@@ -21,6 +22,7 @@
     --blue:       #3b82f6;
     --blue-dim:   rgba(59,130,246,.12);
     --text:       #eaeaf4;
+    --text1:      #eaeaf4;   /* ★ v190p2: 정의되지 않아 상속색으로 그려지던 기본 글자색 (17곳 사용) */
     /* ★ v181: 다크모드 보조 글자색 상향 — 카드 배경(#1a1a25) 기준 대비율 text2 4.1→8.0, text3 1.7→5.0 (WCAG AA 4.5 이상) */
     --text2:      #adadd0;
     --text3:      #8888ad;
@@ -50,6 +52,7 @@ body.light {
     --orange-dim: rgba(245,166,35,.08);
     --blue-dim:   rgba(59,130,246,.08);
     --text:       #18182e;
+    --text1:      #18182e;   /* ★ v190p2: 라이트 테마 기본 글자색 */
     --text2:      #5050a0;
     --text3:      #aaaac8;
     --dim-fill:   #aaaac8;
@@ -279,6 +282,9 @@ textarea.form-input { resize:vertical; min-height:64px; }
 }
 .btn-success:hover { box-shadow:0 6px 20px rgba(32,192,92,.4); }
 .btn-danger  { background:linear-gradient(135deg,#c93636,var(--red)); color:#fff; box-shadow:0 4px 16px rgba(240,78,78,.3); }
+/* ★ v190p2: 정의되지 않은 채 쓰이던 강조 버튼 (전표 상세 '💳 수금' 등) */
+.btn-accent  { background:linear-gradient(135deg,#5a52d5,var(--accent)); color:#fff; box-shadow:0 4px 16px rgba(123,110,246,.35); }
+.btn-accent:hover { background:linear-gradient(135deg,#6b62e8,var(--accent-h)); box-shadow:0 6px 20px rgba(123,110,246,.45); }
 .btn-ghost   { background:var(--surf3); border:1.5px solid var(--border); color:var(--text2); }
 .btn-ghost:hover { border-color:var(--border-s); color:var(--text); background:var(--surf4); }
 .btn-sm { padding:7px 12px; font-size:11px; border-radius:var(--radius-xs); }
@@ -847,7 +853,7 @@ body.light .stat-card.orange .stat-value { color:#a07010; }
 .backup-item-actions { display:flex; gap:5px; }
 .btn-restore { background:var(--accent); color:#fff; border:none; padding:6px 11px; border-radius:6px; font-size:11px; font-weight:700; cursor:pointer; }
 .btn-del-backup { background:var(--red); color:#fff; border:none; padding:6px 9px; border-radius:6px; font-size:11px; font-weight:700; cursor:pointer; }
-.auto-badge { display:inline-block; background:var(--accent)22; color:var(--accent); padding:1px 7px; border-radius:9px; font-size:9px; font-weight:700; margin-left:5px; vertical-align:middle; }
+.auto-badge { display:inline-block; background:rgba(var(--accent-rgb),.14); color:var(--accent); padding:1px 7px; border-radius:9px; font-size:9px; font-weight:700; margin-left:5px; vertical-align:middle; }
 .status-banner {
     padding:9px 13px; border-radius:7px;
     font-size:12px; font-weight:600;
@@ -876,7 +882,7 @@ body.light .stat-card.orange .stat-value { color:#a07010; }
 .oedit-add-row .form-group { margin-bottom:0; }
 .oedit-total-bar {
     display:flex; justify-content:space-between; align-items:center;
-    background:var(--accent)22; border:1px solid var(--accent)44;
+    background:rgba(var(--accent-rgb),.14); border:1px solid rgba(var(--accent-rgb),.27);
     border-radius:var(--radius-s); padding:10px 14px; margin-bottom:14px;
     font-weight:700;
 }
@@ -1489,6 +1495,7 @@ button, a, input, select, textarea,
         --orange-dim: rgba(245,166,35,.08);
         --blue-dim:   rgba(59,130,246,.08);
         --text:       #18182e;
+        --text1:      #18182e;   /* ★ v190p2: 라이트 테마 기본 글자색 */
         --text2:      #5050a0;
         --text3:      #aaaac8;
         --dim-fill:   #aaaac8;
