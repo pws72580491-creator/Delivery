@@ -431,38 +431,10 @@ window.addEventListener('DOMContentLoaded', () => {
             _doConnect(savedWs, true);
             // 공유 워크스페이스 거래처 캐시 로드
             _loadSharedClientsFromWs();
-            // ── 내 sharedClients 반영 (★ v191) ──
-            // 예전엔 시작할 때마다 무조건 set(내 목록 또는 [])을 해서, 새 기기·재설치처럼 로컬이 비어 있는
-            // 첫 실행에 서버의 공개 목록이 지워졌다(상대방 대납 전표가 사라짐).
-            // → 로컬에 목록이 있을 때만 올리고, 없으면 서버 목록을 읽어 복원한다.
-            //   서버 반영은 사용자가 공유 설정을 실제로 바꿀 때(_saveMySharedClients)만 한다.
-            const myShared = _normalizeMySharedClients(_getMySharedClients());
-            const _scRef = firebase.database().ref(`workspaces/${savedWs}/sharedClients`);
-            if (myShared.length) {
-                localStorage.setItem('mySharedClients', JSON.stringify(myShared));
-                // 서버 목록이 이미 있으면 그대로 둔다(다른 기기의 최신 설정을 덮지 않게).
-                // 비어 있을 때만 이 기기의 목록으로 복구한다. — 평소 서버 반영은 사용자가 공유 설정을 바꿀 때만.
-                _withTimeout(_scRef.get(), 8000, 'sharedClients.get')
-                    .then(snap => {
-                        const raw = snap && snap.exists() ? snap.val() : null;
-                        const srv = raw ? toArray(raw).map(v => (typeof v === 'string' ? v : (v && v.name) || '')).filter(Boolean) : [];
-                        if (srv.length) return;
-                        _scRef.set(myShared).catch(() => {});
-                        diagLog('📤 공개 거래처 목록 복구', `${myShared.length}개 (내 기기 → 서버)`);
-                    })
-                    .catch(e => diagLog('⚠️ 공개 거래처 목록 조회 실패', String(e && e.message || e)));
-            } else {
-                _withTimeout(_scRef.get(), 8000, 'sharedClients.get')
-                    .then(snap => {
-                        const raw = snap && snap.exists() ? snap.val() : null;
-                        const srv = raw ? toArray(raw).map(v => (typeof v === 'string' ? v : (v && v.name) || '')).filter(Boolean) : [];
-                        if (!srv.length) return;
-                        localStorage.setItem('mySharedClients', JSON.stringify(srv));
-                        diagLog('📤 공개 거래처 목록 복원', `${srv.length}개 (서버 → 내 기기)`);
-                        try { if (document.getElementById('sharedWsList')) renderSharedWsList(); } catch (e) {}
-                    })
-                    .catch(e => diagLog('⚠️ 공개 거래처 목록 조회 실패', String(e && e.message || e)));
-            }
+            // ── 내 sharedClients 서버 동기화 (★ v191p5) ──
+            // 새 기기에서 빈 목록으로 서버를 덮지 않고, 다른 기기에서 '전부 해제'한 것도 되살리지 않는다.
+            // (자세한 규칙은 _syncMySharedClientsOnStart 주석 참고)
+            _syncMySharedClientsOnStart(savedWs);
         });
     }
     // 자동 백업 체크

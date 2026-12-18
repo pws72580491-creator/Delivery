@@ -225,9 +225,11 @@ function _cleanPrices() {
 function _getLightOrders() {
     // ★ v164: 완납 3개월 초과 전표는 저장에서 제외(서버에서 복원)하되, 남기는 전표의 items는 지우지 않는다.
     //   (예전에는 완납 1개월 초과 전표의 items를 지웠는데, 그 전표가 업로드되면 서버 품목이 덮어써질 위험이 있었음)
+    // ★ v191p3: 오프라인에서 수정·삭제된 전표(_dirtyOrders)는 3개월이 지난 완납 전표라도 반드시 저장한다.
+    //   예전엔 수정 중인 옛 완납 전표가 p_orders에서 빠져 앱 재시작 후 수정 내용과 전표 본체가 함께 사라졌다.
     const cutoff = _kstMonthsAgo(3);
     return orders
-        .filter(o => !o.isPaid || o.date >= cutoff)
+        .filter(o => !o.isPaid || o.date >= cutoff || _dirtyOrders.has(String(o.id)))
         .map(_minifyOrderLocal);
 }
 

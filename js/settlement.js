@@ -1289,6 +1289,10 @@ function _flushSharedPayUpdates(fbUpdates, tag, applied) {
     if (!Object.keys(fbUpdates).length) return;
     if (typeof firebase === 'undefined' || !firebase.apps.length) return;
     _withTimeout(firebase.database().ref('/').update(fbUpdates), 8000, tag || 'sharedPay.update')
+        .then(() => {
+            // ★ v192: 서버에 정상 반영됐으니, 보관함에 남은 같은 전표의 옛 항목은 지운다
+            if (typeof _purgeDeadSharedFromUpdates === 'function') _purgeDeadSharedFromUpdates(fbUpdates);
+        })
         .catch(e => {
             console.warn(tag, e);
             // 결제는 이미 화면에 반영됐다 — 서버에 못 올린 공유 전표를 대기 큐에 넣어 다음 연결에서 재전송

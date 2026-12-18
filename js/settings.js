@@ -298,18 +298,27 @@ async function loadSample() {
     } else {
         if (!await customConfirm(
             '샘플 데이터(거래처 4곳 · 전표 4건)를 만듭니다.\n\n' +
-            '⚠️ 지금 있는 실제 거래처·단가 목록이 샘플로 교체됩니다. 계속하시겠습니까?',
+            '⚠️ 기존 거래처·단가 목록이 샘플로 교체됩니다. 계속하시겠습니까?',
             '계속', 'btn-primary'
         )) return;
         if (!await customConfirm(
-            '기존 거래처·단가 목록이 샘플로 교체됩니다.\n' +
-            '기존 전표는 삭제되지 않고 유지되며, 작업 전 클라우드 백업을 먼저 저장합니다.\n\n' +
+            '기존 거래처·단가 목록이 샘플로 교체되며, 샘플 전표 4건이 추가됩니다. 서버의 기존 전표는 삭제되지 않고 유지되며, 작업 전 클라우드 백업을 먼저 저장합니다.\n\n' +
             `지금 데이터: 거래처 ${clients.length}곳 · 전표 ${orders.length}건\n` +
             '되돌리려면 백업 탭에서 복원하세요.',
             '샘플로 교체', 'btn-danger'
         )) return;
         // 복구 수단 확보 — 연결돼 있으면 클라우드에 지금 상태를 저장해 둔다
-        try { await runBackupCloudOnly('샘플생성전'); }
+        // ★ v191p3: 오프라인·미연결로 백업을 못 만들었으면(runBackupCloudOnly → false) 조용히 넘기지 않고
+        //   '백업 없이 샘플로 교체할지' 한 번 더 확인한다 (확인창의 "백업을 먼저 저장합니다" 안내와 동작 일치)
+        try {
+            const _bkSaved = await runBackupCloudOnly('샘플생성전');
+            if (_bkSaved === false) {
+                if (!await customConfirm(
+                    '현재 오프라인이라 클라우드 백업을 만들 수 없습니다. 백업 없이 샘플로 교체할까요?',
+                    '백업 없이 교체', 'btn-danger'
+                )) return;
+            }
+        }
         catch (e) { console.warn('샘플 생성 전 백업 실패(계속 진행):', e); }
     }
     clients = [

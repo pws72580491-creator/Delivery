@@ -745,20 +745,27 @@ async function _submitOrderImpl() {
                     });
                 });
             };
+            // ★ v191p3: 서버 응답을 await 하기 전에 대기 큐와 재고 차감(saveData)을 먼저 로컬에 저장한다.
+            //   예전엔 8초 응답 대기(_withTimeout)가 끝난 뒤에야 큐 등록·saveData(true)가 실행돼,
+            //   대기 중 앱이 강제 종료되면 전표와 재고 차감이 함께 유실됐다.
+            //   서버 전송이 성공하면 아래에서 이 전표를 대기 큐에서 제거한다.
+            _enqueueSharedOrder(sharedTargetWsId, newOrders);
+            saveData(true);   // 재고 차감·단가 캐시 등 즉시 로컬 저장
             try {
                 // ★ v191: 서버 응답을 무한정 기다리지 않는다.
                 //   신호가 약한 곳(배·부두)에서는 RTDB가 응답을 주지 않아 이 await가 풀리지 않았고,
                 //   그 사이 팝업은 열린 채 재시도(_submitOrderBusy)도 막혀 전표와 재고 차감이 함께 유실됐다.
                 await _withTimeout(db.ref('/').update(updates), 8000, 'sharedOrder.update');
+                // ★ v191p3: 서버 저장 성공 — 선저장해 둔 대기 큐 항목을 제거한다
+                _dequeueSharedOrders(sharedTargetWsId, newOrders);
                 // ★ 실시간 리스너가 있으면 자동으로 _sharedOrdersCache 갱신됨
                 // 리스너가 없는 경우(첫 등록 등)에만 수동으로 캐시에 추가
                 if (!_sharedOrdersListeners[sharedTargetWsId]) _addSharedToCache();
                 toast('✅ 공유 거래처 납품 등록 완료!', 'var(--green)');
             } catch(e) {
-                // 오프라인·타임아웃·권한 오류 → 화면에는 바로 보여주고, 전표는 대기 큐(localStorage)에 보관
-                // (재고 차감은 이미 끝났고 아래 saveData(true)가 로컬에 저장하므로 앱을 닫아도 유실되지 않는다)
+                // 오프라인·타임아웃·권한 오류 → 화면에는 바로 보여주고, 전표는 이미 대기 큐(localStorage)에 보관됨
+                // (재고 차감도 위 saveData(true)로 이미 로컬에 저장돼 있어 앱을 닫아도 유실되지 않는다)
                 _addSharedToCache();
-                _enqueueSharedOrder(sharedTargetWsId, newOrders);
                 console.error('[공유납품] Firebase 저장 오류 — 큐 저장:', e);
                 toast('⚠️ 공유 납품 저장 지연 — 대기 큐에 보관됩니다 (연결되면 자동 업로드)', 'var(--orange)', 4000);
             }

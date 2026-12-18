@@ -240,6 +240,9 @@ async function _patchSharedOrder(wsId, orderId, patch) {
             const cached = _sharedOrdersCache.find(o => o.id === orderId);
             if (cached) Object.assign(cached, patch);
         }
+        // ★ v192: 서버에 정상 반영됐으니 보관함에 남은 같은 전표의 옛 항목을 지운다
+        //   (나중에 '재시도'로 옛 내용이 서버의 최신 내용을 덮어쓰는 사고 방지)
+        if (typeof _purgeDeadSharedEntries === 'function') _purgeDeadSharedEntries(wsId, [orderId]);
         return true;
     } catch(e) {
         // ★ v191: 오프라인·타임아웃이면 사용자가 한 변경을 잃지 않게 화면에 반영하고 대기 큐에 넣는다

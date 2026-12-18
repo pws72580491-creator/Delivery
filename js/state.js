@@ -839,6 +839,30 @@ function _normOrderFromFb(o) {
     return o;
 }
 
+// ★ v192: 다른 기기가 공개 거래처를 '전부 해제'한 표시(sharedClientsClearedAt)를 앱을 켜 둔 상태에서도 즉시 반영한다.
+//   · 이 기기에 아직 서버로 못 올린 변경(mySharedClientsDirty)이 있으면 건드리지 않는다(이 기기 설정 보호)
+//   · 서버 목록이 비어 있고 해제 표시만 있을 때만 해제로 해석한다(목록이 있으면 목록 우선)
+//   · 로컬 목록을 비우고 화면을 다시 그린다. 서버로 재업로드하지 않는다(해제 되살아남 방지)
+//   · 반환값: 로컬 목록이 실제로 비워졌는지
+function _applySharedClientsClearedFromServer(serverClearedVal) {
+    try {
+        const clearedMs = _parseTs(serverClearedVal);
+        if (!clearedMs) return false;
+        if (localStorage.getItem('mySharedClientsDirty') === '1') return false;   // 아직 못 올린 내 변경 보호
+        // 이 기기에서 해제 표시보다 나중에 목록을 바꿨다면(방금 다시 켠 경우) 늦게 도착한 옛 스냅샷으로 지우지 않는다
+        const _localMs = Number(localStorage.getItem('mySharedClientsUpdatedAt') || 0) || 0;
+        if (_localMs && _localMs > clearedMs) return false;
+        let cur = [];
+        try { cur = JSON.parse(localStorage.getItem('mySharedClients') || '[]'); } catch (e) { cur = []; }
+        if (!Array.isArray(cur)) cur = [];
+        if (!cur.length) return false;                                          // 이미 비어 있음 — 안내 불필요
+        localStorage.setItem('mySharedClients', '[]');
+        try { if (document.getElementById('sharedWsList')) renderSharedWsList(); } catch (e) {}
+        try { if (typeof diagLog === 'function') diagLog('🔄 공개 거래처 목록 비움 반영', '다른 기기에서 전부 해제'); } catch (e) {}
+        return true;
+    } catch (e) { return false; }
+}
+
 // ─── Firebase 실시간 리스너 핸들러 (workspaceRef.on('value', ...) 공용) ───
 // ★ v190: 공유 납품·CRM 결제 수신 시 쓰는 orders 개별 merge 공통 헬퍼.
 //   서버 스냅샷을 기준으로 추가/갱신만 하고, 서버에 없는 내 로컬 전표는 건드리지 않는다.
@@ -862,6 +886,15 @@ function _fbValueHandler(snap) {
     try {
         const d = snap.val();
         if (!d) return;
+        // ★ v192: 공유 거래처 '전부 해제' 표시(sharedClientsClearedAt)는 실시간으로 바로 반영한다.
+        //   _saveMySharedClients 는 sharedClients 계열 두 경로만 쓰므로(writtenBy·version 미변경)
+        //   다른 기기의 스냅샷이 '내가 올린 echo'나 '낡은 version'으로 보여 기존 차단문에 걸릴 수 있어,
+        //   그 검사보다 먼저 처리한다. 서버 목록이 비어 있을 때만 해제로 해석한다(목록이 있으면 목록 우선).
+        if (d.sharedClientsClearedAt && !(d.sharedClients && toArray(d.sharedClients).length)) {
+            if (_applySharedClientsClearedFromServer(d.sharedClientsClearedAt)) {
+                toast('🔄 다른 기기에서 공유 거래처 공개 설정이 모두 해제되어 반영됐습니다', 'var(--accent)', 2500);
+            }
+        }
         if (!_initialLoadDone) return;  // 초기 .get() 처리 전 차단
         if (_connectGuard)     return;  // 초기 연결 중 레이스 컨디션 차단
         if (d.writtenBy === SESSION_ID) return; // 자기 자신이 올린 echo 차단
@@ -981,6 +1014,18 @@ function _fbValueHandler(snap) {
                 lastHash.orders = h;                       // 서버 기준 hash → 로컬과 달라져 다음 동기화에서 올라감
                 changed = true;
             }
+        } else {
+            // ★ v191p3: 워크스페이스는 있는데 서버에 orders 노드가 없는 경우
+            //   (다른 기기에서 마지막 전표까지 지워 RTDB에서 빈 orders 노드가 사라짐 → 스냅샷에 d.orders 없음)
+            //   → 오프라인에서 새로 만들거나 수정 중인 전표(_dirtyOrders)는 반드시 보존하고,
+            //     원래 서버에 있던(추적 중이 아닌) 전표만 정리한다.
+            const merged = _overlayPendingOrders([]);
+            if (merged.length !== orders.length || merged.some((o, i) => o !== orders[i])) {
+                orders = merged;
+                changed = true;
+            }
+            lastHash.orders = dataHash([]);          // 서버의 실제 상태(빈 목록) 기준 hash
+            if (orders.length) _needUpload = true;   // 남긴 dirty 전표는 서버가 빈 목록이므로 다시 올린다
         }
         if (d.prices) {
             const mergedP = _mergePricesFromServer(d.prices);

@@ -22,21 +22,84 @@ function _saveDeadQueue(dead) {
     try { localStorage.setItem(_SHARED_DEAD_QUEUE_KEY, JSON.stringify(dead)); } catch(e) {}
 }
 
+// ★ v192: 사용자가 보관함에서 확인한 덮어쓰기(forceSend)는 확인 시각으로부터 이 시간 안에서만 유효하다.
+//   확인 없이 남은 플래그가 다음 자동 전송에서 상대 내용을 덮어쓰는 일을 막는다.
+const _FORCE_SEND_TTL_MS = 30 * 60 * 1000;
+
+/** ★ v192: 보관함 항목이 '상대방 변경으로 건너뛴(덮어쓰기) 항목'인지 판별 */
+function _isDeadConflict(item) {
+    return !!(item && (item.skippedReason === 'newer' || item.skippedReason === 'deleted' || item.forceSend === true));
+}
+/** ★ v192: 충돌(건너뜀) 항목의 안내 문구 — 재시도하면 이 기기 내용으로 덮어쓴다 */
+function _deadConflictText(item) {
+    if (!item) return '';
+    if (item.skippedReason === 'deleted') return '상대방이 삭제한 전표 — 재시도 시 이 기기 내용으로 되살립니다';
+    return '상대방이 먼저 수정한 전표 — 재시도 시 이 기기 내용으로 덮어씁니다';
+}
+/** ★ v192: 일반 연결 오류 항목의 안내 문구 — 재시도해도 상대 내용은 덮어쓰지 않는다 */
+function _deadNormalText() {
+    return '연결 오류로 업로드 실패 — 재시도해도 상대방 내용을 덮어쓰지 않습니다';
+}
+/** ★ v192: 보관함에서 덮어쓰기(충돌 건너뜀) 항목 수 */
+function _countDeadConflicts(dead) {
+    return (dead || []).filter(_isDeadConflict).length;
+}
+
+/** ★ v192: 같은 전표가 정상 업로드되면, 보관함에 남아 있는 그 전표의 옛 항목을 자동으로 지운다.
+ *   (예전엔 그대로 남아, 나중에 '재시도'를 누르면 옛 내용이 서버의 최신 내용을 덮어썼다)
+ *   비교 기준: 같은 워크스페이스(wsId) + 같은 전표 ID */
+function _purgeDeadSharedEntries(wsId, orderIds) {
+    try {
+        const ids = new Set((Array.isArray(orderIds) ? orderIds : [orderIds])
+            .map(v => (v == null ? '' : String(v))).filter(Boolean));
+        if (!ids.size) return 0;
+        const dead = _getDeadQueue();
+        if (!dead.length) return 0;
+        const next = dead.filter(it => {
+            const id = (it && it.order && it.order.id) ? String(it.order.id) : (it && it.orderId ? String(it.orderId) : '');
+            if (!it || it.wsId !== wsId) return true;      // 다른 워크스페이스는 그대로
+            return !ids.has(id);                           // 같은 전표의 옛 보관 항목만 제거
+        });
+        const removed = dead.length - next.length;
+        if (removed > 0) {
+            _saveDeadQueue(next);
+            _updateDeadQueueBadge();
+            // 보관함 창이 열려 있으면 목록을 즉시 다시 그린다(남은 항목이 없으면 창을 닫는다)
+            try {
+                const m = document.getElementById('deadQueueModal');
+                if (m && m.classList && m.classList.contains && m.classList.contains('open')) {
+                    if (next.length) showDeadQueueModal();
+                    else closeModal('deadQueueModal');
+                }
+            } catch (e) { /* 화면 갱신 실패는 기능을 막지 않는다 */ }
+            console.info(`[공유큐] 정상 업로드로 옛 보관 항목 ${removed}건 정리:`, wsId);
+        }
+        return removed;
+    } catch (e) { return 0; }
+}
+
 /** 오프라인 시 공유 납품을 큐에 저장 (★ v114: order.id 기준 중복 방지) */
 // ★ v175: 큐 플러시 동시 실행 방지 + 플러시 중 새로 들어온 항목 보존
 let _flushingSharedQueue = false;   // 플러시 진행 중
 let _flushSharedAgain    = false;   // 진행 중에 새 호출·새 항목이 생겼으면 끝난 뒤 한 번 더
 
-function _enqueueSharedOrder(wsId, ordersToQueue) {
+function _enqueueSharedOrder(wsId, ordersToQueue, opts) {
     if (_flushingSharedQueue) _flushSharedAgain = true;
+    // ★ v191p4: 이 항목이 '서버에 이미 있던 전표의 수정'인지 기록해 둔다.
+    //   재전송할 때 서버에 전표가 없으면, 신규면 정상 업로드 / 수정이면(대기 중 상대가 삭제) 되살리지 않는다.
+    const _isExisting = !!(opts && opts.isExisting);
     const queue = _getSharedOrderQueue();
     ordersToQueue.forEach(order => {
         // ★ v114: 이미 같은 order.id가 큐에 있으면 덮어쓰기 (중복 방지)
+        // ★ v191p4: 단, '수정' 항목이 이미 큐에 있으면 신규로 격하시키지 않는다(되살리기 방지 정보 보존)
         const existIdx = queue.findIndex(item => item.order && item.order.id === order.id && item.wsId === wsId);
+        const _keepExisting = _isExisting || (existIdx >= 0 && queue[existIdx].isExisting === true);
         const entry = {
             wsId,
             order,
-            queuedAt:   new Date().toISOString(),
+            queuedAt:   new Date().toISOString(),   // 재전송 보호 판단 기준 시각 (이 시각 이후 서버 수정 = 상대가 먼저 고침)
+            isExisting: _keepExisting,             // ★ v191p4: true = 서버에 있던 전표의 수정, false = 신규 납품
+            createdNew: !_keepExisting,            // ★ v191p4: 신규/수정 여부를 읽기 쉽게 함께 남긴다
             failCount:  0,
             retryAfter: null,
         };
@@ -50,13 +113,30 @@ function _enqueueSharedOrder(wsId, ordersToQueue) {
     _updateSharedQueueBadge();
 }
 
+/** ★ v191p3: 공유 전표 서버 전송이 성공하면 선저장해 둔 대기 큐 항목을 제거한다 */
+function _dequeueSharedOrders(wsId, ordersArr) {
+    try {
+        const ids = new Set((ordersArr || []).map(o => o && o.id).filter(Boolean));
+        if (!ids.size) return;
+        const queue = _getSharedOrderQueue();
+        const next = queue.filter(it => !(it.wsId === wsId && !it._delete && it.order && ids.has(it.order.id)));
+        if (next.length !== queue.length) {
+            _saveSharedOrderQueue(next);
+            _updateSharedQueueBadge();
+        }
+        // ★ v192: 이 전표가 정상 업로드됐으니 보관함에 남은 같은 전표의 옛 항목도 정리한다
+        _purgeDeadSharedEntries(wsId, [...ids]);
+    } catch (e) { /* 큐 정리 실패는 기능을 막지 않는다 */ }
+}
+
 /** ★ v191: 공유 전표 쓰기가 실패(오프라인·타임아웃)했을 때 그 전표를 대기 큐에 보관 — 다음 연결 때 자동 재전송 */
 function _queueSharedOrderPatchForRetry(o) {
     try {
         if (!o || !o._sharedWsId || !o.id) return;
         const clean = JSON.parse(JSON.stringify(o));
         Object.keys(clean).forEach(k => { if (k.charAt(0) === '_') delete clean[k]; });
-        _enqueueSharedOrder(o._sharedWsId, [clean]);
+        // ★ v191p4: 패치 재전송은 '이미 서버에 있는 전표의 수정' — 대기 중 상대가 지웠다면 되살리지 않는다
+        _enqueueSharedOrder(o._sharedWsId, [clean], { isExisting: true });
     } catch (e) { /* 큐 저장 실패는 기능을 막지 않는다 */ }
 }
 
@@ -69,6 +149,23 @@ function _queueSharedOrderDelete(wsId, orderId) {
         _saveSharedOrderQueue(queue);
         _updateSharedQueueBadge();
     } catch (e) { /* 큐 저장 실패는 기능을 막지 않는다 */ }
+}
+
+/** ★ v192: Firebase 업데이트 묶음(workspaces/{ws}/orders/{id}/...)에서 워크스페이스·전표 ID를 뽑아
+ *   정상 반영된 전표의 옛 보관 항목을 정리한다. */
+function _purgeDeadSharedFromUpdates(fbUpdates) {
+    try {
+        const byWs = new Map();
+        Object.keys(fbUpdates || {}).forEach(p => {
+            const m = /^workspaces\/([^/]+)\/orders\/([^/]+)(?:\/|$)/.exec(p);
+            if (!m) return;
+            if (!byWs.has(m[1])) byWs.set(m[1], []);
+            byWs.get(m[1]).push(m[2]);
+        });
+        let removed = 0;
+        byWs.forEach((ids, ws) => { removed += _purgeDeadSharedEntries(ws, ids); });
+        return removed;
+    } catch (e) { return 0; }
 }
 
 // ★ v114: 재시도 횟수 제한 제거 — 실패 항목은 dead 큐로 이동 후 사용자가 직접 재시도
@@ -92,6 +189,35 @@ async function _flushSharedOrderQueue() {
     }
 }
 
+// ★ v191p6: 상대가 먼저 고치거나 지워서 건너뛴 내 수정을 실패 보관함(dead 큐)에 넣는다.
+//   '다시 시도'를 누르면 forceSend로 내 내용을 그대로 올린다(사용자가 직접 고른 덮어쓰기).
+function _stashSkippedItem(item, reason, errorNote) {
+    try {
+        const dead = _getDeadQueue();
+        const key  = item.order && item.order.id;
+        const msg  = reason === 'newer'
+            ? '대기 중 상대가 먼저 수정함 — 다시 시도하면 내 내용으로 덮어씁니다'
+            : '대기 중 상대가 삭제함 — 다시 시도하면 전표를 되살립니다';
+        const entry = { ...item, skippedReason: reason, failCount: 0, retryAfter: null,
+                        lastError: errorNote ? `${msg} (${errorNote})` : msg, deadAt: new Date().toISOString() };
+        // ★ v192: 덮어쓰기 확인 플래그는 보관함으로 돌아오면 지운다 — 다시 '재시도'로 확인을 받아야 전송된다
+        delete entry.forceSend;
+        delete entry.forceSendAt;
+        const idx = key ? dead.findIndex(d => d.order && d.order.id === key && d.wsId === item.wsId) : -1;
+        if (idx >= 0) dead[idx] = entry; else dead.push(entry);
+        _saveDeadQueue(dead);
+        _updateDeadQueueBadge();
+    } catch (e) { /* 보관 실패는 기능을 막지 않는다 */ }
+}
+
+// ★ v191p4: 재전송 보호 판단용 시각 파싱 — 숫자 timestamp와 ISO 문자열을 모두 받아 ms로 돌려준다
+function _parseQueueTs(v) {
+    if (typeof v === 'number') return isFinite(v) ? v : 0;
+    if (!v) return 0;
+    const n = Date.parse(v);
+    return isNaN(n) ? 0 : n;
+}
+
 async function _flushSharedOrderQueueOnce() {
     const queue = _getSharedOrderQueue();
     if (!queue.length) return;
@@ -100,6 +226,16 @@ async function _flushSharedOrderQueueOnce() {
     const now    = Date.now();
     const db     = firebase.database();
     const failed = [];
+    const skipped = [];   // ★ v191p4: 상대가 먼저 고치거나 지워서 덮어쓰지 않고 건너뛴 항목
+    // ★ v191p6: 서버가 찍은 수정 시각(숫자)과 이 기기의 대기 시각을 비교할 때 기기 시계 차이를 보정한다.
+    //   (기기 시계가 서버보다 느리면 상대가 안 고쳤어도 '상대가 먼저 수정'으로 오판해 내 수정이 건너뛰어졌다)
+    //   .info/serverTimeOffset = 서버 시각 − 기기 시각(ms). 조회 실패 시 0(보정 없음).
+    let _clockOffset = 0;
+    try {
+        const _offSnap = await _withTimeout(db.ref('.info/serverTimeOffset').once('value'), 4000, 'serverTimeOffset');
+        const _offV = _offSnap && typeof _offSnap.val === 'function' ? Number(_offSnap.val()) : 0;
+        if (isFinite(_offV)) _clockOffset = _offV;
+    } catch (eOff) { /* 보정 없이 진행 */ }
     let successCnt = 0;
 
     for (const item of queue) {
@@ -114,7 +250,53 @@ async function _flushSharedOrderQueueOnce() {
                 const ci = _sharedOrdersCache.findIndex(o => o.id === item.orderId);
                 if (ci >= 0) _sharedOrdersCache.splice(ci, 1);
             } else {
-                await db.ref(`workspaces/${item.wsId}/orders/${item.order.id}`).set(item.order);
+                const _oId  = item.order.id;
+                const _oRef = `workspaces/${item.wsId}/orders/${_oId}`;
+                // ★ v191p4: 보내기 전에 서버의 현재 상태를 먼저 확인한다 (8초 제한).
+                //   대기하는 사이 상대 기기에서 먼저 고치거나 지웠을 수 있는데, 예전엔 무조건 set으로 덮어써
+                //   상대의 최신 수정을 날리거나, 상대가 지운 전표를 되살렸다.
+                let _srvVal = null;
+                try {
+                    const _snap = await _withTimeout(db.ref(_oRef).once('value'), 8000, 'sharedQueue.precheck');
+                    _srvVal = (_snap && typeof _snap.val === 'function') ? _snap.val() : null;
+                } catch (eCheck) {
+                    // 확인 자체가 실패했으면 '서버에 없다'고 단정하지 않는다 — 이번엔 실패로 돌리고 다음 연결 때 다시 본다(유실 방지)
+                    throw new Error('[precheck] ' + ((eCheck && eCheck.message) || String(eCheck)));
+                }
+                // ★ v192: 사용자가 보관함에서 확인한 덮어쓰기(forceSend)는 확인 시각(forceSendAt)으로부터 30분 안에서만 유효하다.
+                //   확인 없이 남은(또는 오래된) 플래그로 자동 전송이 상대 내용을 덮어쓰지 않도록, 만료·누락이면 보호 경로(precheck)로 보낸다.
+                const _fsMs   = _parseQueueTs(item.forceSendAt);
+                const _forceOk = item.forceSend === true && _fsMs > 0 &&
+                    (now - _fsMs) <= _FORCE_SEND_TTL_MS && (_fsMs - now) <= _FORCE_SEND_TTL_MS;
+                if (_forceOk) {
+                    // ★ v191p6: 사용자가 보관함에서 '다시 시도'를 눌러 내 내용으로 덮어쓰기로 한 항목 — 확인 없이 올린다
+                } else if (_srvVal && typeof _srvVal === 'object') {
+                    // 서버가 찍은 시각(숫자)은 서버 시계 기준이라 대기 시각에 시계 차이를 더해 맞춘다.
+                    // 상대 기기가 쓴 ISO 문자열 시각은 그 기기 시계라 보정할 수 없어 그대로 비교한다.
+                    const _qMsRaw = _parseQueueTs(item.queuedAt);
+                    const _srvAt = _srvVal.updatedAt || _srvVal.lastUpdated || _srvVal.createdAt || '';
+                    const _qMs   = (typeof _srvAt === 'number') ? _qMsRaw + _clockOffset : _qMsRaw;
+                    const _srvMs = _parseQueueTs(_srvAt);
+                    if (_srvMs > _qMs) {
+                        // 대기 중 상대가 먼저 고쳤다 → 내 오래된 내용으로 되돌리지 않고 건너뛴다
+                        skipped.push({ wsId: item.wsId, id: _oId, clientName: _srvVal.clientName || item.order.clientName || '', reason: 'newer', serverAt: _srvAt });
+                        _stashSkippedItem(item, 'newer');   // ★ v191p6: 내 수정을 조용히 버리지 않고 보관함에 남긴다
+                        const _cached = _sharedOrdersCache.find(o => o.id === _oId);
+                        if (_cached) Object.assign(_cached, _srvVal);   // 화면은 상대의 최신 내용으로
+                        console.warn(`[공유큐] ${_oId} — 대기 중 상대가 먼저 수정함(서버 ${_srvAt}) → 덮어쓰지 않고 건너뜀`);
+                        continue;
+                    }
+                } else if (!_srvVal && item.isExisting === true) {
+                    // 대기 중 상대가 지웠다 → 되살리지 않는다
+                    skipped.push({ wsId: item.wsId, id: _oId, clientName: item.order.clientName || '', reason: 'deleted', serverAt: '' });
+                    _stashSkippedItem(item, 'deleted'); // ★ v191p6
+                    const _ci = _sharedOrdersCache.findIndex(o => o.id === _oId);
+                    if (_ci >= 0) _sharedOrdersCache.splice(_ci, 1);
+                    console.warn(`[공유큐] ${_oId} — 대기 중 상대가 삭제함 → 되살리지 않고 건너뜀`);
+                    continue;
+                }
+                // 신규 납품이거나, 서버 사본이 내 대기 시점보다 오래된 경우 → 종전대로 업로드
+                await db.ref(_oRef).set(item.order);
                 const already = _sharedOrdersCache.find(o => o.id === item.order.id);
                 if (!already) {
                     const wsItem = _getSharedWs().find(w => w.wsId === item.wsId);
@@ -129,10 +311,19 @@ async function _flushSharedOrderQueueOnce() {
                     Object.assign(already, item.order);
                 }
             }
+            // ★ v192: 서버 업로드(또는 삭제)가 정상 완료되면 보관함에 남은 같은 전표의 옛 항목을 정리한다
+            //   → 나중에 '재시도'로 옛 내용이 최신 내용을 덮어쓰는 사고 방지
+            _purgeDeadSharedEntries(item.wsId, [item.orderId || (item.order && item.order.id)]);
             successCnt++;
         } catch(e) {
             const fc = (item.failCount || 0) + 1;
-            if (fc >= _QUEUE_MAX_RETRIES) {
+            if (item.forceSend === true) {
+                // ★ v192: 사용자가 확인한 덮어쓰기 전송이 실패했다. 플래그를 남긴 채 큐에 두면
+                //   다음 자동 전송이 다시 확인 없이 덮어쓸 수 있으므로, 보관함으로 되돌려 다시 확인받게 한다.
+                const _reason = (item.skippedReason === 'deleted') ? 'deleted' : 'newer';
+                _stashSkippedItem({ ...item, failCount: 0, retryAfter: null }, _reason, '재시도 실패: ' + String(e.message || e).slice(0, 60));
+                console.warn('[공유큐] 확인된 덮어쓰기 전송 실패 → 보관함으로 되돌림:', item.orderId || (item.order && item.order.id));
+            } else if (fc >= _QUEUE_MAX_RETRIES) {
                 // ★ v114: 폐기 대신 dead 큐에 보관 → 사용자가 직접 재시도 가능
                 const dead = _getDeadQueue();
                 // ★ v114: _delete 항목은 item.order가 없으므로 item.orderId로도 비교
@@ -174,6 +365,17 @@ async function _flushSharedOrderQueueOnce() {
     if (successCnt > 0) {
         _safeRefresh(renderOrders, updateInfoCounts, updateNavBadges, renderDashboard, () => toast(`📤 오프라인 중 작성한 공유 납품 ${successCnt}건이 업로드되었습니다`, 'var(--green)', 4000));
     }
+    // ★ v191p4: 상대가 먼저 고치거나 지운 항목을 건너뛴 경우 — 조용히 사라지지 않도록 알린다
+    if (skipped.length > 0) {
+        const _newer   = skipped.filter(s => s.reason === 'newer');
+        const _deleted = skipped.filter(s => s.reason === 'deleted');
+        const _msgs = [];
+        if (_newer.length)   _msgs.push(`상대가 먼저 수정한 ${_newer.length}건은 그쪽 내용을 유지`);
+        if (_deleted.length) _msgs.push(`상대가 삭제한 ${_deleted.length}건은 되살리지 않음`);
+        const _detail = skipped.map(s => `${s.clientName || s.id}(${s.reason === 'newer' ? '상대 수정' : '상대 삭제'})`).slice(0, 3).join(', ');
+        _safeRefresh(renderOrders, updateInfoCounts, updateNavBadges, renderDashboard,
+            () => toast(`🛡️ 대기 중이던 공유 납품 ${skipped.length}건을 건너뛰었습니다 — ${_msgs.join(' · ')}${_detail ? '\n' + _detail : ''}`, 'var(--orange)', 6000));
+    }
     const deadAfter = _getDeadQueue();
     if (deadAfter.length > 0) {
         _updateDeadQueueBadge();
@@ -204,14 +406,19 @@ function _updateDeadQueueBadge() {
     if (!el) return;
     const dead = _getDeadQueue();
     if (dead.length > 0) {
-        el.textContent = `⚠️ 업로드 실패 ${dead.length}건 — 탭하여 확인`;
+        const _cc = _countDeadConflicts(dead);
+        // ★ v192: 덮어쓰기(상대방 변경으로 건너뜀) 항목이 섞여 있으면 그 사실을 배지에서 바로 알린다
+        el.textContent = _cc
+            ? `⚠️ 확인 필요 ${dead.length}건 (덮어쓰기 ${_cc}건) — 탭하여 확인`
+            : `⚠️ 업로드 실패 ${dead.length}건 — 탭하여 확인`;
         el.style.display = '';
     } else {
         el.style.display = 'none';
     }
 }
 
-/** ★ v114: dead 큐 확인 모달 표시 */
+/** ★ v114: dead 큐 확인 모달 표시
+ *  ★ v192: '상대방 변경으로 건너뛴(덮어쓰기)' 항목과 '일반 연결 오류' 항목을 문구로 명확히 구분해 보여준다. */
 function showDeadQueueModal() {
     const dead = _getDeadQueue();
     const listEl = document.getElementById('deadQueueList');
@@ -220,33 +427,79 @@ function showDeadQueueModal() {
         toast('✅ 실패한 항목이 없습니다', 'var(--green)');
         return;
     }
-    listEl.innerHTML = dead.map(item => {
+    const conflictCnt = _countDeadConflicts(dead);
+    const normalCnt   = dead.length - conflictCnt;
+    const _head = `<div style="font-size:11px;font-weight:700;color:var(--text2);margin-bottom:6px;">
+            총 ${dead.length}건${conflictCnt ? ` · <span style="color:var(--orange);">상대방 변경으로 건너뜀 ${conflictCnt}건</span>` : ''}${normalCnt ? ` · <span style="color:var(--red);">연결 오류 ${normalCnt}건</span>` : ''}
+        </div>
+        ${conflictCnt ? `<div style="background:rgba(249,115,22,.12);border:1px solid var(--orange);border-radius:8px;padding:8px;margin-bottom:8px;font-size:11px;line-height:1.7;color:var(--text1);">
+            ⚠️ 상대방 변경으로 건너뛴 항목 포함 — 재시도 시 이 기기 내용으로 덮어씁니다<br>
+            (재시도 버튼을 누르면 실행 전에 덮어쓰기 확인창이 뜨고, 취소하면 아무것도 보내지 않습니다)
+        </div>` : ''}`;
+    listEl.innerHTML = _head + dead.map(item => {
         const o = item.order || {};
         const isDelete = !!item._delete;
+        const isConflict = _isDeadConflict(item);
         const dateStr  = (o.date || item.queuedAt || '').slice(0, 10);
         const clientNm = isDelete
             ? `(삭제 요청 · ID: ${escapeHtml(item.orderId || '?')})`
             : escapeHtml(o.clientName || '(거래처 미상)');
         const total    = o.total ? fmt(o.total) + '원' : '';
-        const errTxt   = escapeHtml((item.lastError || '').slice(0, 60));
+        const errTxt   = escapeHtml((item.lastError || '').slice(0, 80));
         const wsId     = escapeHtml(item.wsId || '');
-        return `<div style="background:var(--surf2);border:1px solid var(--border);border-radius:8px;padding:10px;margin-bottom:6px;">
+        const kindTag  = isConflict
+            ? '<span style="background:var(--orange);color:#fff;border-radius:4px;padding:1px 6px;font-size:10px;font-weight:700;">상대방 변경으로 건너뜀</span>'
+            : '<span style="background:var(--red);color:#fff;border-radius:4px;padding:1px 6px;font-size:10px;font-weight:700;">연결 오류</span>';
+        const kindMsg  = isConflict ? `🛡️ ${_deadConflictText(item)}` : `⚠️ ${_deadNormalText()}`;
+        return `<div style="background:var(--surf2);border:1px solid var(--border);${isConflict ? 'border-left:3px solid var(--orange);' : ''}border-radius:8px;padding:10px;margin-bottom:6px;">
+            <div style="margin-bottom:3px;">${kindTag}</div>
             <div style="font-size:13px;font-weight:600;color:var(--text1);">${clientNm} ${total ? '· ' + total : ''}</div>
-            <div style="font-size:11px;color:var(--text3);margin-top:3px;">${dateStr} · 대상: ${wsId} · 실패 ${item.failCount}회</div>
+            <div style="font-size:11px;color:var(--text3);margin-top:3px;">${dateStr} · 대상: ${wsId} · 실패 ${item.failCount || 0}회</div>
+            <div style="font-size:11px;color:${isConflict ? 'var(--orange)' : 'var(--text2)'};margin-top:3px;">${kindMsg}</div>
             ${errTxt ? `<div style="font-size:11px;color:var(--red);margin-top:3px;">오류: ${errTxt}</div>` : ''}
         </div>`;
     }).join('');
+    // 재시도 버튼 문구 — 덮어쓰기가 포함되어 있으면 숫자를 함께 알린다
+    const retryBtn = document.getElementById('deadQueueRetryBtn');
+    if (retryBtn) retryBtn.textContent = conflictCnt ? `🔄 재시도 (덮어쓰기 ${conflictCnt}건)` : '🔄 재시도';
+    _updateDeadQueueBadge();   // ★ v192: 목록을 열 때 배지 숫자도 현재 내용과 맞춘다
     openModal('deadQueueModal');
 }
 
-/** ★ v114: dead 큐 전체 재시도 — dead → 일반 큐로 복원 후 flush */
+/** ★ v114: dead 큐 전체 재시도 — dead → 일반 큐로 복원 후 flush
+ *  ★ v192: 상대방 변경으로 건너뛴(덮어쓰기) 항목이 1건이라도 있으면 실행 전에 customConfirm으로 확인받고,
+ *          취소하면 보관함·큐를 그대로 둔다. 일반 연결 실패 항목만 있으면 바로 재시도한다. */
 async function retryDeadQueue() {
     const dead = _getDeadQueue();
     if (!dead.length) return;
+    const conflictCnt = _countDeadConflicts(dead);
+    const normalCnt   = dead.length - conflictCnt;
+    if (conflictCnt > 0) {
+        const _deleted = dead.filter(it => it.skippedReason === 'deleted').length;
+        const _newer   = conflictCnt - _deleted;
+        const _lines = [];
+        if (_newer)   _lines.push(`· 상대방이 먼저 수정한 전표 ${_newer}건 → 이 기기 내용으로 상대방 최신 내용을 덮어씁니다`);
+        if (_deleted) _lines.push(`· 상대방이 삭제한 전표 ${_deleted}건 → 지운 전표를 이 기기 내용으로 되살립니다`);
+        const ok = await customConfirm(
+            `⚠️ 덮어쓰기 확인\n\n보관함 ${dead.length}건 중 상대방 변경으로 건너뛴 항목이 ${conflictCnt}건 있습니다.\n` +
+            _lines.join('\n') +
+            (normalCnt ? `\n\n나머지 ${normalCnt}건은 연결 오류 항목이라 상대방 내용을 덮어쓰지 않습니다.` : '') +
+            `\n\n이 기기 내용으로 재시도할까요?`,
+            '덮어쓰기', 'btn-danger'
+        );
+        if (!ok) return;   // 취소 — 보관함은 그대로, 아무것도 보내지 않는다
+    }
     // failCount/retryAfter 초기화 후 일반 큐에 추가
     const queue = _getSharedOrderQueue();
     dead.forEach(item => {
         const reset = { ...item, failCount: 0, retryAfter: null, lastError: null };
+        if (item.skippedReason || item.forceSend === true) {
+            // ★ v191p6: 건너뛰었던 항목은 사용자가 고른 대로 덮어쓰기 전송
+            // ★ v192: 확인한 시각을 남겨, 확인 없는 자동 전송이 오래된 플래그로 덮어쓰지 않게 한다(30분 유효)
+            reset.forceSend   = true;
+            reset.forceSendAt = new Date().toISOString();
+        }
+        delete reset.skippedReason;
         // ★ v114: _delete 항목은 orderId로, 일반 항목은 order.id로 비교
         const itemKey = item.order?.id || item.orderId || null;
         const existIdx = itemKey
@@ -507,11 +760,64 @@ function _saveMySharedClients(arr) {
     // arr: string[] 형태로 저장
     const normalized = _normalizeMySharedClients(arr);
     localStorage.setItem('mySharedClients', JSON.stringify(normalized));
+    // ★ v192: 이 기기에서 목록을 마지막으로 바꾼 시각 — 실시간 '전부 해제' 반영이
+    //   이 기기의 더 새로운 변경을 덮어쓰지 않게 하는 안전장치(시계 오차로 헛 보호되면 다음 시작 때 정리된다)
+    localStorage.setItem('mySharedClientsUpdatedAt', String(Date.now()));
+    // ★ v191p5: 서버에 아직 못 올린 변경 표시 — 오프라인에서 바꾼 공유 설정이 다음 실행 때 서버 값에 덮이지 않게 한다
+    localStorage.setItem('mySharedClientsDirty', '1');
     const myId = localStorage.getItem('workspaceId');
     if (myId && typeof firebase !== 'undefined' && firebase.apps.length) {
-        firebase.database().ref(`workspaces/${myId}/sharedClients`)
-            .set(normalized.length ? normalized : [])
+        // ★ v191p5: 목록이 비면 노드 삭제와 함께 '비움 시각' 표시를 남긴다 (빈 배열은 RTDB에 저장되지 않아
+        //   '전부 해제'와 '아직 없음'을 구분할 수 없었다 → 다른 기기가 자기 옛 목록을 다시 올려 해제가 되살아났다)
+        const ts = new Date().toISOString();
+        const upd = {};
+        upd[`workspaces/${myId}/sharedClients`]          = normalized.length ? normalized : null;
+        upd[`workspaces/${myId}/sharedClientsClearedAt`] = normalized.length ? null : ts;
+        firebase.database().ref().update(upd)
+            .then(() => { localStorage.removeItem('mySharedClientsDirty'); })
             .catch(() => {});
+    }
+}
+
+// ★ v191p5: 앱 시작 시 내 공개 거래처 목록을 서버와 맞춘다.
+//   · 이 기기에 못 올린 변경(dirty)이 있으면 → 이 기기 값을 올린다
+//   · 서버에 목록이 있으면 → 서버가 기준 (다른 기기에서 바꾼 최신 설정을 따른다)
+//   · 서버가 비었고 '비움 시각' 표시가 있으면 → 다른 기기에서 전부 해제한 것 → 이 기기도 비운다 (되살리지 않음)
+//   · 서버가 비었고 표시도 없으면 → 서버가 지워졌거나 옛 버전 → 이 기기 목록으로 복구
+async function _syncMySharedClientsOnStart(wsId) {
+    if (!wsId || typeof firebase === 'undefined' || !firebase.apps.length) return;
+    const _toNames = raw => raw ? toArray(raw).map(v => (typeof v === 'string' ? v : (v && v.name) || '')).filter(Boolean) : [];
+    const _key = a => JSON.stringify([...a].sort());
+    try {
+        const db = firebase.database();
+        const [snap, markSnap] = await Promise.all([
+            _withTimeout(db.ref(`workspaces/${wsId}/sharedClients`).get(), 8000, 'sharedClients.get'),
+            _withTimeout(db.ref(`workspaces/${wsId}/sharedClientsClearedAt`).get(), 8000, 'sharedClientsClearedAt.get')
+        ]);
+        const srv    = _toNames(snap && snap.exists() ? snap.val() : null);
+        const marked = !!(markSnap && markSnap.exists() && markSnap.val());
+        const local  = _normalizeMySharedClients(_getMySharedClients());
+        const dirty  = localStorage.getItem('mySharedClientsDirty') === '1';
+        const _setLocal = (list, msg) => {
+            localStorage.setItem('mySharedClients', JSON.stringify(list));
+            localStorage.removeItem('mySharedClientsDirty');
+            diagLog('📤 공개 거래처 목록 ' + msg, `${list.length}개`);
+            try { if (document.getElementById('sharedWsList')) renderSharedWsList(); } catch (e) {}
+        };
+        if (dirty) {
+            if (_key(local) !== _key(srv) || (!local.length && !marked)) _saveMySharedClients(local);
+            else localStorage.removeItem('mySharedClientsDirty');
+            diagLog('📤 공개 거래처 목록 올림', `${local.length}개 (이 기기에서 바꾼 설정)`);
+        } else if (srv.length) {
+            if (_key(local) !== _key(srv)) _setLocal(srv, '동기화 (서버 → 내 기기)');
+        } else if (marked) {
+            if (local.length) _setLocal([], '비움 반영 (다른 기기에서 전부 해제)');
+        } else if (local.length) {
+            _saveMySharedClients(local);
+            diagLog('📤 공개 거래처 목록 복구', `${local.length}개 (내 기기 → 서버)`);
+        }
+    } catch (e) {
+        diagLog('⚠️ 공개 거래처 목록 조회 실패', String(e && e.message || e));
     }
 }
 

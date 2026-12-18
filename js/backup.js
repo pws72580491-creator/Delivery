@@ -142,7 +142,8 @@ function saveBackupSchedule() {
 // 가져오기 전 안전 백업: 파일 다운로드 없이 클라우드에만 저장
 
 async function runBackupCloudOnly(label='가져오기전') {
-    if (!isConnected || !workspaceRef) return;
+    // ★ v191p3: 오프라인·미연결이면 조용히 건너뛰지 않고 false를 돌려준다 — 호출부가 '백업 없이 진행할지' 확인할 수 있게
+    if (!isConnected || !workspaceRef) return false;
     const { dateStr, key } = nowKST();
     const payload= { label, backupDate:dateStr, autoTrigger:false, clients, orders, prices, stockItems,
                      clientsCount:clients.length, ordersCount:orders.length, partial:!_isDataFullyLoaded(),
@@ -154,6 +155,7 @@ async function runBackupCloudOnly(label='가져오기전') {
         const del={}; keys.slice(0,keys.length-10).forEach(k=>del[k]=null);
         await workspaceRef.child('backups').update(del);
     }
+    return true;
 }
 
 // ★ v164: 백업은 실시간 리스너 범위(workspaces/{id}) 밖인 workspaces/{id}__backups 에 저장한다.

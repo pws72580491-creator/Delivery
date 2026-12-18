@@ -1246,6 +1246,7 @@ async function saveOrderEdit() {
     // ── paidAmount 캡핑: 새 합계보다 초과 지불된 경우 조정 ──
     let _autoCompleted = false;
     let _paidShort = 0;   // ★ v191: 완납 전표를 금액 늘려 수정해 생긴 차액 (미수로 남김)
+    let _discountAdjusted = 0;   // ★ v191p4: 총액 감소로 할인액을 다시 맞춘 금액
     if (!o.isPaid) {
         if ((o.paidAmount||0) >= total && total > 0) {
             o.isPaid     = true;
@@ -1261,21 +1262,48 @@ async function saveOrderEdit() {
         // ★ v191: 이미 완납인 전표를 금액 늘려 수정하면 늘어난 차액은 미수로 남긴다.
         //   예전엔 새 합계 전체를 수령액으로 덮어써(10,000원 완납 → 20,000원 수정 시 20,000원 다 받은 것으로 기록)
         //   받지 않은 돈이 사라졌다.
-        if (total > _beforePaid) {
-            o.paidAmount = _beforePaid;
-            o.isPaid     = false;
-            delete o.discount;          // 미수로 돌아갔으므로 할인 표시는 의미가 없다
-            _paidShort   = total - _beforePaid;
-        } else if (o.discount > 0) {
-            // 할인 완납 전표: 실수령액이 새 합계보다 크면 discount 제거
-            if ((o.paidAmount||0) >= total) {
+        // ★ v191p3: '총액이 실제로 늘어났을 때(total > _beforeTotal)'에만 증액 처리를 한다.
+        //   할인 완납 전표(총액 10,000 · 실수령 9,000 · 할인 1,000)는 실수령액(_beforePaid)이 총액보다 작아
+        //   메모·날짜만 고쳐도 total > _beforePaid로 오판돼 미수로 풀리고 할인이 지워졌다.
+        //   총액이 그대로거나 줄면 기존 완납·할인 상태를 그대로 보존한다.
+        if (total > _beforeTotal) {
+            if (total > _beforePaid) {
+                o.paidAmount = _beforePaid;
+                o.isPaid     = false;
+                delete o.discount;          // 미수로 돌아갔으므로 할인 표시는 의미가 없다
+                _paidShort   = total - _beforePaid;
+            } else if (o.discount > 0) {
+                // 할인 완납 전표인데 새 합계가 실수령액 이하이면 할인은 의미가 없어짐
+                if ((o.paidAmount||0) >= total) {
+                    o.paidAmount = total;
+                    delete o.discount;
+                }
+            } else {
                 o.paidAmount = total;
-                delete o.discount;
             }
-        } else {
-            // 금액이 같거나 줄어든 경우 — 완납 유지
-            o.paidAmount = total;
+        } else if (total < _beforeTotal) {
+            // 총액이 줄어든 경우 — 완납 유지
+            // ★ v191p4: 할인 완납 전표(예: 총액 10,000 · 실수령 9,000 · 할인 1,000)의 총액을 조금 줄이면
+            //   할인액도 함께 맞춰야 총액 = 실수령액 + 할인액이 정확해진다.
+            //   예) 10,000 → 9,500으로 고치면 실수령 9,000 + 할인 500 = 9,500 (예전엔 할인 1,000이 남아 장부가 10,000으로 어긋났다)
+            if ((Number(o.discount) || 0) > 0) {
+                if (_beforePaid >= total) {
+                    // 실수령액이 새 총액 이상 → 할인 없이 완납
+                    o.isPaid     = true;
+                    o.paidAmount = total;
+                    delete o.discount;
+                } else {
+                    // 실수령액 < 새 총액 → 차액만큼이 할인액 (완납 유지)
+                    o.isPaid     = true;
+                    o.paidAmount = _beforePaid;
+                    o.discount   = total - _beforePaid;
+                    _discountAdjusted = o.discount;
+                }
+            } else {
+                o.paidAmount = total;
+            }
         }
+        // total === _beforeTotal: 금액 변화가 없으므로 isPaid / paidAmount / discount를 그대로 보존
     }
     // 단가 캐시 갱신
     items.forEach(it => { if (it.price > 0) prices[it.name] = it.price; });
@@ -1294,9 +1322,11 @@ async function saveOrderEdit() {
                 : '';
             toast(_paidShort > 0
                 ? `✏️ 수정 완료 — 늘어난 ${fmt(_paidShort)}원은 미수로 남습니다` + voidMsg
-                : _autoCompleted
-                    ? '💚 수정 완료 — 단가 감소로 완납 처리되었습니다' + voidMsg
-                    : '✅ 납품 내역이 수정되었습니다' + voidMsg, 'var(--green)');
+                : _discountAdjusted > 0
+                    ? `💚 수정 완료 — 할인 ${fmt(_discountAdjusted)}원으로 맞췄습니다 (총액 = 실수령 + 할인)` + voidMsg
+                    : _autoCompleted
+                        ? '💚 수정 완료 — 단가 감소로 완납 처리되었습니다' + voidMsg
+                        : '✅ 납품 내역이 수정되었습니다' + voidMsg, 'var(--green)');
         }
     );
 }
