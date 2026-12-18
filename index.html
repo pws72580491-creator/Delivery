@@ -13,7 +13,7 @@
     <meta name="apple-mobile-web-app-title" content="납품관리">
     <link rel="apple-touch-icon" href="./icon-192.png">
     <link rel="manifest" href="./manifest.json">
-    <title>납품 관리 Pro v192</title>
+    <title>납품 관리 Pro v193</title>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js" defer></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js" defer></script>
     <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-app-compat.js" defer></script>
@@ -62,7 +62,7 @@
             <div class="logo-icon">📦</div>
             <div>
                 <div class="logo-text">납품 관리 Pro</div>
-                <div class="logo-sub">v192 · PWA 앱 설치 지원</div>
+                <div class="logo-sub">v193 · PWA 앱 설치 지원</div>
             </div>
         </div>
         <div class="header-btns">
@@ -649,7 +649,7 @@
     <div class="card">
         <div class="card-title">앱 정보</div>
         <div style="font-size:13px;color:var(--text2);line-height:2;margin-bottom:12px;">
-            버전: <strong style="color:var(--accent);">v192</strong> &nbsp;·&nbsp; PWA 앱 설치 지원<br>
+            버전: <strong style="color:var(--accent);">v193</strong> &nbsp;·&nbsp; PWA 앱 설치 지원<br>
             거래처: <span id="infoClients">0</span>개 &nbsp;·&nbsp;
             납품내역: <span id="infoOrders">0</span>건
         </div>
@@ -662,6 +662,10 @@
             <div style="font-size:11px;font-weight:700;color:var(--text2);letter-spacing:.7px;text-transform:uppercase;margin-bottom:8px;">변경 이력</div>
             <div id="changelogList" style="display:flex;flex-direction:column;gap:6px;">
                 <!-- 현재 버전 -->
+                <div class="changelog-item">
+                    <span class="changelog-ver" style="color:var(--green);">v193</span>
+                    <span class="changelog-desc">v192 보완 패치 4건. ① 뒤로가기·오버레이 클릭으로 확인창을 닫아도 '취소'로 처리되어 납품 확정 등이 멈추지 않습니다. ② 상대가 삭제한 전표를 수정·수금하면 서버에 전표가 실제로 남아 있는지까지 확인해, 성공으로 오판하지 않고 "이미 삭제된 전표입니다" 안내를 띄우며 내용을 덮어쓰지 않고 목록에서도 정리합니다. ③ 공유 전표 수금(부분·할인완납·전체완납·완납취소)의 수정 시각(updatedAt)을 서버 시각(ServerValue.TIMESTAMP)으로 통일해 기기 시계가 틀려도 대기 큐의 시계 보정이 일관되게 동작합니다. ④ 확인창이 상세보기 등 다른 창 위에 겹쳐 열렸을 때 뒤로가기가 아래 창을 먼저 닫아 확인창만 남던 순서 문제를 바로잡아, 항상 확인창부터 닫히게 했습니다.</span>
+                </div>
                 <div class="changelog-item">
                     <span class="changelog-ver" style="color:var(--green);">v192</span>
                     <span class="changelog-desc">공유(대납) 전표 동기화 마무리와 안전성 보완. ① 대기 중이던 내 수정을 다시 보낼 때 기기 시계 차이 때문에 "상대가 먼저 고쳤다"고 오판해 내 수정이 조용히 건너뛰어지던 문제 → 서버 시각과의 차이(serverTimeOffset)를 받아 대기 시각을 보정한 뒤 비교합니다(기기가 느리거나 빨라도 내 수정이 억울하게 버려지지 않음). ② 상대가 먼저 수정·삭제해 건너뛴 내 수정을 그냥 버리던 문제 → "업로드 실패" 보관함에 남기고, 상대방 변경으로 건너뛴 항목(재시도 시 이 기기 내용으로 덮어씀)과 단순 연결 오류 항목(재시도해도 상대 내용을 덮어쓰지 않음)을 배지·목록 문구로 구분해 보여 줍니다. ③ 보관함의 "재시도"가 확인 없이 옛 내용으로 서버를 덮어쓰던 문제 → 덮어쓰기 대상이 1건이라도 있으면 실행 전에 확인창을 띄우고(무엇이 덮어써지는지·몇 건인지 표시), 취소하면 아무것도 보내지 않습니다. 확인한 덮어쓰기가 실패하면 확인 표시를 지우고 다시 보관함으로 돌려, 다음 자동 전송이 확인 없이 덮어쓰지 않습니다. ④ 같은 전표가 정상 업로드된 뒤에도 보관함에 옛 항목이 남아 나중에 "재시도"로 최신 내용을 되돌리던 문제 → 납품 저장·수정·결제·완납·삭제가 성공하면 같은 전표의 옛 보관 항목을 자동으로 지웁니다. ⑤ 앱을 켜 둔 상태에서 다른 기기가 공유 거래처 공개를 모두 해제하면, 다시 켜지 않아도 즉시 이 기기 목록이 비워지고 안내가 뜨도록 실시간 반영을 복원(이 기기에서 아직 못 올린 변경이 있으면 보호). ⑥ 앱 버전 표기를 v192로 올림.</span>
