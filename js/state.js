@@ -423,6 +423,15 @@ function _safeWrap(fn, extra) {
 // ─── 커스텀 confirm 다이얼로그 (Promise 기반) ───
 // 사용법: if (!await customConfirm('삭제할까요?')) return;
 // okLabel: 확인 버튼 텍스트 / okClass: 버튼 CSS 클래스 (btn-danger|btn-primary)
+// ★ v192p2: 확인/취소 버튼을 누르지 않고 뒤로가기(popstate)·오버레이 클릭·closeModal 등
+//   다른 경로로 창이 닫혀도 Promise가 영원히 대기 상태로 남지 않도록 '취소(false)' 처리 핸들러를 등록해 둔다.
+let _cancelPendingCustomConfirm = null;   // 대기 중인 customConfirm이 있으면 취소(false)로 정리하는 함수
+function _cancelCustomConfirmIfPending() {
+    const cancel = _cancelPendingCustomConfirm;
+    _cancelPendingCustomConfirm = null;
+    if (typeof cancel === 'function') { try { cancel(); } catch (e) {} return true; }
+    return false;
+}
 function customConfirm(msg, okLabel = '확인', okClass = 'btn-danger') {
     return new Promise(resolve => {
         const modal     = document.getElementById('customConfirmModal');
@@ -430,11 +439,22 @@ function customConfirm(msg, okLabel = '확인', okClass = 'btn-danger') {
         const okBtn     = document.getElementById('customConfirmOkBtn');
         const cancelBtn = document.getElementById('customConfirmCancelBtn');
         if (!modal) { resolve(window.confirm(msg)); return; } // fallback
+        // 이전에 남아 있던 확인창이 있으면 취소로 정리
+        _cancelCustomConfirmIfPending();
         msgEl.textContent = msg;
         okBtn.textContent = okLabel;
         okBtn.className   = `btn ${okClass}`;
         okBtn.style.flex  = '2';
-        const cleanup = (val) => { closeModal('customConfirmModal'); resolve(val); };
+        let _settled = false;
+        const cleanup = (val) => {
+            if (_settled) return;
+            _settled = true;
+            if (_cancelPendingCustomConfirm === cancelByBack) _cancelPendingCustomConfirm = null;
+            closeModal('customConfirmModal');
+            resolve(val);
+        };
+        const cancelByBack = () => cleanup(false);
+        _cancelPendingCustomConfirm = cancelByBack;
         okBtn.onclick     = () => cleanup(true);
         cancelBtn.onclick = () => cleanup(false);
         openModal('customConfirmModal');

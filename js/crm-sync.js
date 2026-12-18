@@ -203,6 +203,15 @@ function _patchCrmWithRetry(orderId, order, attempt) {
 // ║  § 공유 내역 편집 헬퍼 — B가 A의 Firebase에 직접 반영             ║
 // ╚══════════════════════════════════════════════════════════════╝
 
+// ★ v192p3: 트랜잭션 결과 스냅샷에 '서버 데이터가 없다'고 확인되는 경우에만 true.
+//   exists()가 없는 모의·구버전 환경은 val()로 판정하고, 판정할 수 없으면 데이터가 있는 것으로 본다.
+function _txSnapshotMissing(sn) {
+    if (!sn) return false;
+    if (typeof sn.exists === 'function') return !sn.exists();
+    if (typeof sn.val === 'function') return sn.val() == null;
+    return false;
+}
+
 /**
  * 공유 내역(o._sharedWsId가 있는 전표)의 변경을 A의 Firebase에 저장
  * @param {string} wsId       - A의 워크스페이스 ID
@@ -222,8 +231,12 @@ async function _patchSharedOrder(wsId, orderId, patch) {
             await _withTimeout(ref.remove(), 8000, 'sharedOrder.remove');
         } else {
             // ★ v114: transaction으로 충돌 방지 + revision 증가 + ServerValue.TIMESTAMP
-            await _withTimeout(ref.transaction(current => {
-                if (!current) return current; // 삭제된 전표면 중단
+            // ★ v192p3: 상대가 전표를 먼저 삭제했으면 콜백이 current=null 을 받아 '아무것도 쓰지 않는'
+            //   트랜잭션으로 끝난다. 이때 SDK는 committed:true + 빈 스냅샷을 돌려주므로 committed 만 보면
+            //   성공으로 오판한다(캐시 수정·보관함 정리·return true). 그래서 ①결과 스냅샷에 전표가 실제로
+            //   남아 있는지, ②중단(committed:false: 재시도 초과·충돌)되지 않았는지를 함께 확인한다.
+            const txRes = await _withTimeout(ref.transaction(current => {
+                if (!current) return current; // 삭제된 전표면 그대로 둔다(반영 여부는 아래 결과로 판정)
                 return {
                     ...current,
                     ...patch,
@@ -231,6 +244,19 @@ async function _patchSharedOrder(wsId, orderId, patch) {
                     updatedAt: firebase.database.ServerValue.TIMESTAMP,
                 };
             }), 8000, 'sharedOrder.transaction');
+            const _snapGone = !!txRes && _txSnapshotMissing(txRes.snapshot);
+            if (txRes && (txRes.committed === false || _snapGone)) {
+                if (_snapGone) {
+                    // 서버에 전표가 없다고 확인된 경우 → 이 기기 목록에서도 정리(유령 전표가 계속 보이지 않게)
+                    const _goneIdx = _sharedOrdersCache.findIndex(o => o.id === orderId);
+                    if (_goneIdx >= 0) _sharedOrdersCache.splice(_goneIdx, 1);
+                    toast('⚠️ 이미 삭제된 전표입니다 — 상대방이 삭제해 수정이 반영되지 않았습니다', 'var(--orange)', 4000);
+                } else {
+                    // 전표는 남아 있지만 경합·재시도 초과로 중단됨 → 내용은 건드리지 않고 다시 시도하도록 안내
+                    toast('⚠️ 상대방이 먼저 바꿔 반영하지 못했습니다 — 잠시 후 다시 시도해 주세요', 'var(--orange)', 4000);
+                }
+                return false;
+            }
         }
         // _sharedOrdersCache 즉시 갱신
         if (patch === null) {

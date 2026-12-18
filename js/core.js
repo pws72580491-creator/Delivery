@@ -238,12 +238,25 @@ function openModal(id)  {
 
 function closeModal(id) {
     document.getElementById(id).classList.remove('open');
+    // ★ v192p2: 확인창이 어떤 경로로 닫혀도(오버레이 클릭·뒤로가기·다른 코드의 closeModal) 대기 중인 약속을 취소(false)로 정리
+    if (id === 'customConfirmModal' && typeof _cancelCustomConfirmIfPending === 'function') _cancelCustomConfirmIfPending();
     if (!_anyModalOpen()) _modalHistoryPushed = false;
 }
 
 // 브라우저/안드로이드 이전(뒤로가기) 버튼 → 최상위 모달 닫기
 window.addEventListener('popstate', () => {
     _modalHistoryPushed = false;
+    // ★ v192p3: 확인창(z-index 9000)은 상세보기·퀵페이 등 어떤 창 위에든 겹쳐 열리므로,
+    //   떠 있으면 무조건 확인창부터 닫는다. (예전엔 아래 모달·팝업이 먼저 닫혀 확인창만 남았다)
+    //   closeModal → _cancelCustomConfirmIfPending 이 대기 중이던 약속을 '취소'로 정리한다.
+    if (document.getElementById('customConfirmModal')?.classList.contains('open')) {
+        closeModal('customConfirmModal');
+        if (_anyModalOpen()) {
+            history.pushState({ modalOpen: true }, '');
+            _modalHistoryPushed = true;
+        }
+        return;
+    }
     // 메모 상세 팝업 (더 안쪽 레이어이므로 먼저 처리)
     if (document.getElementById('memoDetailPopup')?.classList.contains('open')) { closeMemoDetail(); return; }
     // 메모 작성 팝업 (★ v190p2: 뒤로가기로 닫힐 때 대상 id도 함께 초기화)
@@ -259,7 +272,9 @@ window.addEventListener('popstate', () => {
     for (const id of _MODAL_IDS) {
         const el = document.getElementById(id);
         if (el?.classList.contains('open')) {
-            el.classList.remove('open');
+            // ★ v192p2: 확인창이 뒤로가기로 닫힐 때도 취소(false)로 반드시 resolve → 대기 중이던 납품 확정 등이 멈추지 않는다
+            if (id === 'customConfirmModal') closeModal(id);
+            else el.classList.remove('open');
             if (_anyModalOpen()) {
                 history.pushState({ modalOpen: true }, '');
                 _modalHistoryPushed = true;
@@ -273,7 +288,7 @@ window.addEventListener('popstate', () => {
 // 모달 외부 클릭 닫기 + 드롭다운 외부 클릭 닫기 (통합 핸들러)
 document.addEventListener('click', e => {
     // 모달 오버레이 직접 클릭 시 닫기
-    ['firebaseModal','detailModal','statementModal','settleListModal','dailyReportModal','partialPayModal','payEditModal','clientEditModal','orderEditModal','stockEditModal','stockAdjModal','stockLogModal','diagLogModal'].forEach(id => {
+    ['firebaseModal','detailModal','statementModal','settleListModal','dailyReportModal','partialPayModal','payEditModal','clientEditModal','orderEditModal','stockEditModal','stockAdjModal','stockLogModal','diagLogModal','customConfirmModal'].forEach(id => {
         const el = document.getElementById(id);
         if (el && e.target === el) closeModal(id);
     });

@@ -1246,6 +1246,18 @@ function _accumulatePaidMethodDetail(o, transfer, cash) {
     return { transfer, cash };
 }
 
+// ★ v192p2: 공유 전표의 updatedAt은 서버 시각(ServerValue.TIMESTAMP)으로 통일한다.
+//   (기기 시계가 서버와 달라도 대기 큐의 serverTimeOffset 보정 비교가 일관되게 동작하도록)
+//   ServerValue를 쓸 수 없는 환경에서만 기존처럼 ISO 문자열(now)을 대신 쓴다.
+//   ※ 로컬 o.updatedAt에는 종전대로 기기 시각(now)을 유지한다.
+function _sharedUpdatedAt(nowIso) {
+    if (typeof firebase !== 'undefined') {
+        const sv = firebase?.database?.ServerValue?.TIMESTAMP;
+        if (sv !== undefined && sv !== null) return sv;
+    }
+    return nowIso || new Date().toISOString();
+}
+
 // ★ v190: 혼합·단일 수금 배분 공통 루프.
 //   오래된/반품 우선 순서로 입금액을 배분하고, 각 전표 patch에 isPaid·paidAmount를 채운 뒤
 //   공유 전표는 Firebase 업데이트 묶음에, 내 전표는 delta sync 마킹으로 반영한다.
@@ -1274,7 +1286,7 @@ function _distributePayment(list, total, buildPatch) {
             Object.keys(patch).forEach(k => {
                 fbUpdates[`workspaces/${o._sharedWsId}/orders/${o.id}/${k}`] = patch[k] ?? null;
             });
-            fbUpdates[`workspaces/${o._sharedWsId}/orders/${o.id}/updatedAt`] = new Date().toISOString();
+            fbUpdates[`workspaces/${o._sharedWsId}/orders/${o.id}/updatedAt`] = _sharedUpdatedAt(now);
         } else {
             _markDirtyOrder(o.id);
         }
@@ -1557,7 +1569,7 @@ async function confirmPartialPayDiscount() {
             Object.keys(patch).forEach(k => {
                 fbUpdates[`workspaces/${o._sharedWsId}/orders/${o.id}/${k}`] = patch[k] ?? null;
             });
-            fbUpdates[`workspaces/${o._sharedWsId}/orders/${o.id}/updatedAt`] = now;
+            fbUpdates[`workspaces/${o._sharedWsId}/orders/${o.id}/updatedAt`] = _sharedUpdatedAt(now);
         } else {
             _markDirtyOrder(o.id); // 내 전표: delta sync 마킹
         }
@@ -1842,7 +1854,7 @@ async function _doBulkPay(selectedMethod) {
             fbBulk[p + '/paidAt']     = now;
             fbBulk[p + '/paidMethod'] = selectedMethod;
             fbBulk[p + '/crmControlled'] = null; // ★ v177
-            fbBulk[p + '/updatedAt']  = now;
+            fbBulk[p + '/updatedAt']  = _sharedUpdatedAt(now);
         } else {
             _markDirtyOrder(o.id);
         }
@@ -1894,7 +1906,7 @@ async function bulkUnpayClient(clientName, month) {
         if (o._sharedWsId) {
             const p = `workspaces/${o._sharedWsId}/orders/${o.id}`;
             Object.keys(patch).forEach(k => { fbBulk[p + '/' + k] = patch[k]; });
-            fbBulk[p + '/updatedAt'] = new Date().toISOString();
+            fbBulk[p + '/updatedAt'] = _sharedUpdatedAt();
         } else {
             _markDirtyOrder(o.id);
         }
