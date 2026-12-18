@@ -1,7 +1,7 @@
 {
   "name": "납품 관리 Pro",
   "short_name": "납품관리",
-  "version": "1.9.1",
+  "version": "1.9.2",
   "description": "납품·거래처·재고 관리 앱",
   "start_url": "/",
   "scope": "/",

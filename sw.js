@@ -1,4 +1,4 @@
-const CACHE_NAME = 'delivery-pro-v191-p2';  // ★ v191p2: 보완 4건 반영 — 이미 v191을 배포했어도 즉시 갱신되도록 캐시 이름을 올림
+const CACHE_NAME = 'delivery-pro-v192';  // ★ v192: 보관함 덮어쓰기 확인·옛 보관 항목 자동 정리·실시간 공유 해제 반영 — 캐시 이름을 올려 즉시 갱신되게 함
 // ★ v164: 외부 CDN 스크립트(Firebase / xlsx / html2canvas)는 버전이 URL에 박혀 있어 내용이 바뀌지 않으므로 별도 캐시에 보관.
 //   예전엔 SW가 외부 요청을 전혀 캐시하지 않아, 브라우저 HTTP 캐시가 비워진 상태에서 오프라인으로 앱을 열면
 //   Firebase SDK가 로드되지 않았다. 앱 버전이 바뀌어도 지워지지 않도록 CACHE_NAME과 분리했다.

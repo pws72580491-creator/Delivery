@@ -13,7 +13,7 @@
     <meta name="apple-mobile-web-app-title" content="납품관리">
     <link rel="apple-touch-icon" href="./icon-192.png">
     <link rel="manifest" href="./manifest.json">
-    <title>납품 관리 Pro v191</title>
+    <title>납품 관리 Pro v192</title>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js" defer></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js" defer></script>
     <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-app-compat.js" defer></script>
@@ -62,7 +62,7 @@
             <div class="logo-icon">📦</div>
             <div>
                 <div class="logo-text">납품 관리 Pro</div>
-                <div class="logo-sub">v191 · PWA 앱 설치 지원</div>
+                <div class="logo-sub">v192 · PWA 앱 설치 지원</div>
             </div>
         </div>
         <div class="header-btns">
@@ -649,7 +649,7 @@
     <div class="card">
         <div class="card-title">앱 정보</div>
         <div style="font-size:13px;color:var(--text2);line-height:2;margin-bottom:12px;">
-            버전: <strong style="color:var(--accent);">v191</strong> &nbsp;·&nbsp; PWA 앱 설치 지원<br>
+            버전: <strong style="color:var(--accent);">v192</strong> &nbsp;·&nbsp; PWA 앱 설치 지원<br>
             거래처: <span id="infoClients">0</span>개 &nbsp;·&nbsp;
             납품내역: <span id="infoOrders">0</span>건
         </div>
@@ -662,6 +662,10 @@
             <div style="font-size:11px;font-weight:700;color:var(--text2);letter-spacing:.7px;text-transform:uppercase;margin-bottom:8px;">변경 이력</div>
             <div id="changelogList" style="display:flex;flex-direction:column;gap:6px;">
                 <!-- 현재 버전 -->
+                <div class="changelog-item">
+                    <span class="changelog-ver" style="color:var(--green);">v192</span>
+                    <span class="changelog-desc">공유(대납) 전표 동기화 마무리와 안전성 보완. ① 대기 중이던 내 수정을 다시 보낼 때 기기 시계 차이 때문에 "상대가 먼저 고쳤다"고 오판해 내 수정이 조용히 건너뛰어지던 문제 → 서버 시각과의 차이(serverTimeOffset)를 받아 대기 시각을 보정한 뒤 비교합니다(기기가 느리거나 빨라도 내 수정이 억울하게 버려지지 않음). ② 상대가 먼저 수정·삭제해 건너뛴 내 수정을 그냥 버리던 문제 → "업로드 실패" 보관함에 남기고, 상대방 변경으로 건너뛴 항목(재시도 시 이 기기 내용으로 덮어씀)과 단순 연결 오류 항목(재시도해도 상대 내용을 덮어쓰지 않음)을 배지·목록 문구로 구분해 보여 줍니다. ③ 보관함의 "재시도"가 확인 없이 옛 내용으로 서버를 덮어쓰던 문제 → 덮어쓰기 대상이 1건이라도 있으면 실행 전에 확인창을 띄우고(무엇이 덮어써지는지·몇 건인지 표시), 취소하면 아무것도 보내지 않습니다. 확인한 덮어쓰기가 실패하면 확인 표시를 지우고 다시 보관함으로 돌려, 다음 자동 전송이 확인 없이 덮어쓰지 않습니다. ④ 같은 전표가 정상 업로드된 뒤에도 보관함에 옛 항목이 남아 나중에 "재시도"로 최신 내용을 되돌리던 문제 → 납품 저장·수정·결제·완납·삭제가 성공하면 같은 전표의 옛 보관 항목을 자동으로 지웁니다. ⑤ 앱을 켜 둔 상태에서 다른 기기가 공유 거래처 공개를 모두 해제하면, 다시 켜지 않아도 즉시 이 기기 목록이 비워지고 안내가 뜨도록 실시간 반영을 복원(이 기기에서 아직 못 올린 변경이 있으면 보호). ⑥ 앱 버전 표기를 v192로 올림.</span>
+                </div>
                 <div class="changelog-item">
                     <span class="changelog-ver" style="color:var(--green);">v191</span>
                     <span class="changelog-desc">데이터가 사라지거나 금액·재고가 틀어지던 문제 15건을 코드 대조로 확인해 모두 수정. ① 샘플 데이터가 한 번의 탭으로 실제 거래처를 서버까지 덮어쓰던 것 → 2단계 확인 + 덮어쓰기 직전 자동 백업. ② 앱을 켤 때마다 공개 거래처 설정(sharedClients)을 빈 목록으로 덮어써 새 기기에서 상대방 대납 전표가 사라지던 문제 → 로컬이 비어 있으면 서버 목록을 복원하고, 설정을 실제로 바꿀 때만 서버에 반영. ③ 오프라인에서 지운·고친 전표 표시(dirty/deleted)가 앱을 닫으면 사라져 지운 전표가 되살아나던 문제 → 기기에 저장해 두고 업로드가 실제로 성공한 뒤에만 해제. ④ 초기 동기화 전(부분 로드) 자동 백업 → 동기화 완료 후에만 만들고, 부분 백업을 복원할 때는 백업에 없는 옛 전표를 지우지 않음. ⑤ 공유 거래처 납품이 서버 응답을 무한정 기다려 전표·재고가 유실되던 문제 → 8초 타임아웃 + 실패 시 오프라인 대기 큐로 보관(전체완납·완납취소·공유 수정·삭제 포함). ⑥ 완납 전표를 금액 늘려 수정하면 늘어난 차액이 미수로 남도록(예전엔 다 받은 것으로 기록). ⑦ 재고 5개에서 10개 납품 후 삭제하면 재고가 10개가 되던 문제 → 실제 차감된 5개만 복구. ⑧ 남이 대납한 전표를 내 쪽에서 수정·삭제할 때 내 재고가 움직이던 문제 수정. ⑨⑩ 거래처·단가·재고를 서버에서 받을 때 항목 단위로 병합하고, 전부 삭제(빈 배열)가 다른 기기에도 전달되게 삭제 시각 표시 추가. ⑪ 메모 일괄삭제가 동기화 표시를 빠뜨려 메모가 되살아나던 문제. ⑫ 백업 복원 업로드가 실패하면 실시간 수신이 끊긴 채 남던 문제(실패해도 반드시 재등록). ⑬ 거래처명을 바꾸면 공개 목록도 새 이름으로 따라가게. ⑭ 엑셀 일별·월별 정산서에서 미수 건에 '현금'이 찍히던 오표기(실제 수금이 있을 때만 표기). ⑮ 이름에 따옴표가 들어간 거래처의 공유 체크 표시 어긋남 보정.</span>
@@ -1823,12 +1827,12 @@
 <div class="modal-overlay" id="deadQueueModal">
     <div class="modal-sheet">
         <div class="modal-handle"></div>
-        <div class="modal-title">⚠️ 업로드 실패 전표</div>
-        <p style="font-size:12px;color:var(--text2);margin-bottom:12px;line-height:1.7;">Firebase 연결 오류로 자동 업로드에 실패한 항목입니다.<br>재시도하거나 직접 재입력 후 삭제하세요.</p>
+        <div class="modal-title">⚠️ 업로드 실패·건너뛴 전표</div>
+        <p style="font-size:12px;color:var(--text2);margin-bottom:12px;line-height:1.7;">연결 오류로 자동 업로드에 실패한 항목과, 대기 중 상대방이 먼저 수정·삭제해 건너뛴 항목이 함께 표시됩니다.<br><b style="color:var(--orange);">상대방 변경으로 건너뛴 항목</b>은 재시도할 때 이 기기 내용으로 덮어쓰고(실행 전 확인), <b style="color:var(--red);">연결 오류 항목</b>은 재시도해도 상대방 내용을 덮어쓰지 않습니다.</p>
         <div id="deadQueueList" style="max-height:260px;overflow-y:auto;margin-bottom:4px;"></div>
         <div style="display:flex;gap:8px;margin-top:16px;">
             <button class="btn btn-ghost" style="flex:1;" onclick="closeModal('deadQueueModal')">닫기</button>
-            <button class="btn btn-primary" style="flex:2;" onclick="retryDeadQueue()">🔄 재시도</button>
+            <button class="btn btn-primary" style="flex:2;" id="deadQueueRetryBtn" onclick="retryDeadQueue()">🔄 재시도</button>
             <button class="btn btn-danger" style="flex:1;" onclick="clearDeadQueue()">🗑️ 삭제</button>
         </div>
     </div>
