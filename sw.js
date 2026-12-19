@@ -1,5 +1,5 @@
-// ★ v195: 이월 복구·부분차감 전환·뒤로가기(팝업 히스토리)·공유 할인 미리보기·숫자 재고 id·무변경 저장 시각 수정 + 공유(대납) 전표 전 화면 집계 통일 — 캐시 이름을 올려 즉시 갱신되게 함
-const CACHE_NAME = 'delivery-pro-v195';
+// ★ v196: 오프라인 페이지 이동(navigate) 폴백 보완 — 캐시에 없는 하위 경로(/sub, /sub/ 등)도 저장된 /index.html 로 열림 — 캐시 이름을 올려 즉시 갱신되게 함
+const CACHE_NAME = 'delivery-pro-v196';
 // ★ v164: 외부 CDN 스크립트(Firebase / xlsx / html2canvas)는 버전이 URL에 박혀 있어 내용이 바뀌지 않으므로 별도 캐시에 보관.
 //   예전엔 SW가 외부 요청을 전혀 캐시하지 않아, 브라우저 HTTP 캐시가 비워진 상태에서 오프라인으로 앱을 열면
 //   Firebase SDK가 로드되지 않았다. 앱 버전이 바뀌어도 지워지지 않도록 CACHE_NAME과 분리했다.
@@ -100,13 +100,45 @@ self.addEventListener('fetch', e => {
 
   const url = new URL(e.request.url);
 
+  // ── ★ v196: 페이지 이동(navigate) 요청 ──
+  //   네트워크 우선. 실패(오프라인)하거나 서버가 정상이 아닌 응답을 주면
+  //   같은 경로 캐시 → /index.html → / 순서로 폴백한다.
+  //   (/sub/ 처럼 '/'로 끝나는 하위 경로가 ASSETS의 '/' 에 걸려 오프라인에서 Response.error()가 나던 문제도 함께 막음)
+  if (e.request.mode === 'navigate') {
+    e.respondWith((async () => {
+      const cache = await caches.open(CACHE_NAME);
+      const cachedPage = async () =>
+        (await cache.match(e.request, { ignoreSearch: true })) ||
+        (await cache.match('/index.html')) ||
+        (await cache.match('/')) ||
+        null;
+      try {
+        const res = await fetch(e.request);
+        if (res && res.ok) {
+          // '/'·'/index.html' 처럼 실제 앱 페이지는 최신본으로 캐시 갱신
+          if (url.pathname === '/' || url.pathname === '/index.html') cache.put(url.pathname, res.clone());
+          return res;
+        }
+        // 서버 오류 응답: 캐시된 앱 페이지가 있으면 그걸로, 없으면 원래 응답을 그대로
+        return (await cachedPage()) || res;
+      } catch (_) {
+        // 네트워크 실패(오프라인): 같은 경로 캐시 → /index.html → / 순서로 폴백
+        return (await cachedPage()) || Response.error();
+      }
+    })());
+    return;
+  }
+
   // ── JS / CSS 앱 에셋: stale-while-revalidate ──
   // 캐시된 버전을 즉시 반환(빠른 로드) + 백그라운드에서 최신 버전으로 갱신
-  const isAppAsset = ASSETS.some(a => url.pathname === a || url.pathname.endsWith(a));
-  if (isAppAsset) {
+  // ★ v196: ASSETS의 '/' 는 정확히 루트 경로일 때만 일치시킨다 (endsWith('/') 로 모든 하위 디렉터리 경로가 걸리지 않게)
+  const assetKey = ASSETS.find(a => a === '/' ? url.pathname === '/' : (url.pathname === a || url.pathname.endsWith(a)));
+  if (assetKey) {
+    const isExactAsset = url.pathname === assetKey;
     e.respondWith(
       caches.open(CACHE_NAME).then(cache =>
-        cache.match(e.request).then(cached => {
+        // ★ v196: /sub/js/state.js 처럼 하위 경로로 요청돼도 ASSETS 의 실제 경로(/js/state.js) 캐시로 응답
+        cache.match(e.request).then(hit => hit || (isExactAsset ? undefined : cache.match(assetKey))).then(cached => {
           // ★ v127 fix (리뷰 중 발견): cached는 바로 아래에서 그대로 반환되어 브라우저가
           // 곧장 body를 소비하기 시작함. 그 뒤 fetch().then() 콜백(네트워크 왕복 후, 항상 더 늦게 실행)에서
           // cached.clone()을 호출하면 "body already used"로 예외가 나고, 그게 .catch(()=>{})에
@@ -118,7 +150,8 @@ self.addEventListener('fetch', e => {
           // ★ v129 fix: 여기도 install과 동일한 이유로 cache:'reload' 필요 —
           // 아니면 "새 버전 확인용" 재검증 fetch 자체가 브라우저 HTTP 캐시로 조용히
           // 충족되어 버려서, 서버에 진짜 새 파일이 올라가 있어도 영원히 감지를 못 함.
-          const revalidate = fetch(e.request, { cache: 'reload' }).then(res => {
+          // ★ v196: 하위 경로 요청이면 실제 에셋 경로(assetKey)를 갱신·보관한다
+          const revalidate = fetch(isExactAsset ? e.request : (url.origin + assetKey), { cache: 'reload' }).then(res => {
             if (res.ok) {
               const isAppScript = url.pathname.endsWith('.js') || url.pathname.endsWith('.css');
               // ★ v127 fix: 재검증 성공 = "네트워크 응답 받음"일 뿐, 내용이 바뀌었다는 뜻이 아님.
@@ -137,9 +170,9 @@ self.addEventListener('fetch', e => {
                     }
                   })
                   .catch(() => {});
-                cache.put(e.request, resForCache);
+                cache.put(isExactAsset ? e.request : assetKey, resForCache);
               } else {
-                cache.put(e.request, res.clone());
+                cache.put(isExactAsset ? e.request : assetKey, res.clone());
               }
             }
             return res;
