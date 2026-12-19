@@ -243,8 +243,8 @@ function importJSON(e) {
             if (!data || typeof data!=='object') throw new Error('올바른 JSON 형식이 아닙니다');
             // clients/orders 필드 존재 여부 확인 (toArray는 항상 배열 반환)
             if (!data.clients && !data.orders) throw new Error('clients/orders 필드가 없습니다');
-            const imp_clients = toArray(data.clients);
-            const imp_orders  = toArray(data.orders);
+            const imp_clients = toArray(data.clients).filter(c => c && typeof c === 'object');
+            const imp_orders  = toArray(data.orders).filter(o => o && typeof o === 'object');
             if (!await customConfirm(`가져올 데이터:\n거래처 ${imp_clients.length}개 · 전표 ${imp_orders.length}건\n\n기존 데이터를 덮어씌웁니다. 계속하시겠습니까?`, '가져오기', 'btn-primary')) { e.target.value=''; return; }
             if (clients.length||orders.length) {
                 try { await runBackupCloudOnly('가져오기전'); } catch(err) {
@@ -256,8 +256,9 @@ function importJSON(e) {
             const _prevOrderIds = orders.map(o => String(o.id)); // ★ v164: 가져오기로 사라질 전표를 서버에서도 지우기 위해 보관
             clients    = normalized.clients;
             orders     = normalized.orders;
-            if (data.prices)     prices     = data.prices;
-            if (data.stockItems) stockItems = toArray(data.stockItems).map(normStock);
+            // ★ v196: 단가(prices)는 일반 객체(plain object)일 때만 반영 — 배열·문자 등 손상된 값으로 덮어쓰지 않음
+            if (data.prices && typeof data.prices === 'object' && !Array.isArray(data.prices)) prices = data.prices;
+            if (data.stockItems) stockItems = toArray(data.stockItems).map(normStock).filter(Boolean); // ★ v196: null·빈 항목 제거
             lastHash = {clients:'',orders:'',prices:'',stock:''};
             // ★ v164: 가져오기 = 기존 데이터를 덮어쓰기. 예전엔 서버의 기존 전표가 지워지지 않아 다음 로드 때 되살아났고,
             //   가져온 전표는 delta 추적에 없어서 삭제 건수가 20 미만이면 업로드에서 빠질 수도 있었음.

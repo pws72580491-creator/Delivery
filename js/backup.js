@@ -333,7 +333,8 @@ async function restoreBackup(key) {
         const prevOrderIds = orders.map(o => String(o.id)); // ★ v164: 복원 후 사라질 전표를 서버에서도 지우기 위해 보관
         clients    = normalized.clients;
         orders     = normalized.orders;
-        if (data.prices)               prices     = data.prices;
+        // ★ v196: 단가(prices)는 일반 객체(plain object)일 때만 반영 — 배열·문자 등 손상된 값으로 덮어쓰지 않음
+        if (data.prices && typeof data.prices === 'object' && !Array.isArray(data.prices)) prices = data.prices;
         if (normalized.stockItems?.length) stockItems = normalized.stockItems;
 
         // lastHash 초기화 후 Firebase에 복원 데이터 업로드

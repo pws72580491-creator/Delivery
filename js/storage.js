@@ -245,9 +245,16 @@ function _getLightStock() {
 
 // ── 백업 데이터 공통 정규화 함수 (importJSON & restoreBackup 공유) ──
 
+// ★ v196: 숫자가 아니거나 Infinity 인 값을 안전한 유한값으로 대체 (합계 NaN 방지)
+function _safeFiniteNum(v, fallback) {
+    const n = Number(v);
+    return isFinite(n) ? n : fallback;
+}
+
 function normalizeBackupData(data) {
-    const imp_clients = toArray(data.clients);
-    const imp_orders  = toArray(data.orders);
+    // ★ v196: null·비객체 항목이 섞여 있어도 가져오기·복원이 중단되지 않게 거른다
+    const imp_clients = toArray(data.clients).filter(c => c && typeof c === 'object');
+    const imp_orders  = toArray(data.orders).filter(o => o && typeof o === 'object');
 
     const clients_out = imp_clients.map(c => {
         if (!c.id) c.id = _uid();
@@ -262,18 +269,28 @@ function normalizeBackupData(data) {
         if (!o.id) o.id = _uid();
         o.id = String(o.id);                          // int id → string 타입 통일 (clients와 동일)
         if (o.clientId !== undefined) o.clientId = String(o.clientId); // int→string
+        if (!Array.isArray(o.items)) o.items = [];  // items 누락 방어
+        // ★ v196: items 안의 null·비객체 항목을 거르고, total·qty·price 가 없거나 숫자가 아니어도
+        //   it.total 이 항상 유한한 숫자가 되게 한다 (NaN 전파 방지)
+        o.items = o.items.filter(it => it && typeof it === 'object').map(it => {
+            const qty   = _safeFiniteNum(it.qty, 0);
+            const price = _safeFiniteNum(it.price, 0);
+            const hasTotal = it.total !== undefined && it.total !== null && it.total !== '';
+            const itTotal = hasTotal ? _safeFiniteNum(it.total, qty * price) : qty * price;
+            return {
+                ...it,
+                name: String(it.name || '').trim(),
+                total: _safeFiniteNum(itTotal, 0)
+            };
+        });
         // totalAmount=0이지만 items 합계가 있으면 items 기준으로 복원
-        const itemsSum = (o.items||[]).reduce((s,i) => s + Number(i.total ?? (i.qty*i.price) ?? 0), 0);
-        o.total = Number(o.total ?? o.totalAmount ?? 0);
+        const itemsSum = _safeFiniteNum(o.items.reduce((s, i) => s + i.total, 0), 0);
+        const _hasOTotal = o.total !== undefined && o.total !== null && o.total !== '';
+        const _hasTAmt   = o.totalAmount !== undefined && o.totalAmount !== null && o.totalAmount !== '';
+        const _oTotal = _safeFiniteNum(_hasOTotal ? o.total : (_hasTAmt ? o.totalAmount : 0), NaN);
+        o.total = isFinite(_oTotal) ? _oTotal : itemsSum; // ★ v196: 비정상 total 은 items 합계로 (절대 NaN 이 되지 않음)
         if (o.total === 0 && itemsSum !== 0) o.total = itemsSum; // 0이 아닌 합계(반품/회수의 음수 포함)는 items 기준으로 복원
         // totalAmount는 읽기 호환만 유지 — 신규 저장 시 생성 안 함
-        if (!Array.isArray(o.items)) o.items = [];  // items 누락 방어
-        // it.total 복원 (v41 이후 백업은 total 필드 없음 → qty×price로 복원)
-        o.items = o.items.map(it => ({
-            ...it,
-            name: (it.name||'').trim(),
-            total: it.total ?? (Number(it.qty)||0) * (Number(it.price)||0)
-        }));
         if (!o.clientName && o.client) o.clientName = o.client;
         if (!o.note && o.memo) o.note = o.memo;       // 구버전 백업 호환 (memo → note)
         if (!o.note) o.note = '';
