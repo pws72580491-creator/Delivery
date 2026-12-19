@@ -13,7 +13,7 @@
     <meta name="apple-mobile-web-app-title" content="납품관리">
     <link rel="apple-touch-icon" href="./icon-192.png">
     <link rel="manifest" href="./manifest.json">
-    <title>납품 관리 Pro v194</title>
+    <title>납품 관리 Pro v195</title>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js" defer></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js" defer></script>
     <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-app-compat.js" defer></script>
@@ -62,7 +62,7 @@
             <div class="logo-icon">📦</div>
             <div>
                 <div class="logo-text">납품 관리 Pro</div>
-                <div class="logo-sub">v194 · PWA 앱 설치 지원</div>
+                <div class="logo-sub">v195 · PWA 앱 설치 지원</div>
             </div>
         </div>
         <div class="header-btns">
@@ -649,7 +649,7 @@
     <div class="card">
         <div class="card-title">앱 정보</div>
         <div style="font-size:13px;color:var(--text2);line-height:2;margin-bottom:12px;">
-            버전: <strong style="color:var(--accent);">v194</strong> &nbsp;·&nbsp; PWA 앱 설치 지원<br>
+            버전: <strong style="color:var(--accent);">v195</strong> &nbsp;·&nbsp; PWA 앱 설치 지원<br>
             거래처: <span id="infoClients">0</span>개 &nbsp;·&nbsp;
             납품내역: <span id="infoOrders">0</span>건
         </div>
@@ -662,6 +662,10 @@
             <div style="font-size:11px;font-weight:700;color:var(--text2);letter-spacing:.7px;text-transform:uppercase;margin-bottom:8px;">변경 이력</div>
             <div id="changelogList" style="display:flex;flex-direction:column;gap:6px;">
                 <!-- 현재 버전 -->
+                <div class="changelog-item">
+                    <span class="changelog-ver" style="color:var(--green);">v195</span>
+                    <span class="changelog-desc">전수 검사에서 확인한 버그 수정 6건 및 공유(대납) 전표 집계 통일. ① 오늘 처음 재고 탭을 열기 전에 어제 이전 전표를 삭제하면, 이월 계산이 삭제 복구분(restore)을 오늘 입출고에 넣지 않아 재고가 삭제 전 수치로 되돌아가던 문제를 바로잡았습니다. ② 재고가 모자라 일부만 차감된 전표(부분 차감)를 타인거래↔내거래로 전환하거나 수정할 때, 실제 차감됐던 수량(deducted)이 반영되지 않아 재고가 과복구/과차감되던 문제를 수정했습니다(카드의 타인거래 버튼·수정 모달 모두). ③ 퀵페이(수금)·미수금 전체 완납·납품 확정 팝업이 열릴 때 뒤로가기용 히스토리 상태를 남기지 않고, 뒤로가기로 팝업을 닫을 때 아래 모달이 남아 있어도 상태를 다시 넣지 않아 뒤로가기가 팝업·모달을 닫지 못하고 앱을 벗어나던 문제를 수정했습니다(메모 모아보기→상세 포함). ④ 공유 전표의 할인완납 미리보기가 표시되지 않던 문제를 수정했습니다. ⑤ 외부 백업 JSON의 숫자 재고 id 를 문자열로 통일해, 가져오기 직후 재고 카드 버튼이 동작하지 않던 문제를 수정했습니다. ⑥ 내용이 바뀌지 않은 저장(예: 재고 탭 첫 진입)이 '로컬 변경 시각'을 앞당겨, 다음 자동 연결이 로컬을 최신으로 오판하고 서버의 거래처·재고·단가를 통째로 덮어쓰던 문제를 막았습니다. 그 밖에 onclick 속성 이스케이프(escapeAttr)에 &amp; 처리를 추가했습니다. ⑦ 내가 대납한 공유 전표가 내역·일보뿐 아니라 대시보드·정산(월/일/분기·엑셀)·미수금·배지·거래처 카드에서도 내 매출·미수에 포함되어 화면 간 금액이 일치합니다(남이 대납한 전표는 제외).</span>
+                </div>
                 <div class="changelog-item">
                     <span class="changelog-ver" style="color:var(--green);">v194</span>
                     <span class="changelog-desc">품목명 입력 칸(납품 등록 · 납품 수정 모달)의 ▼ 펼침 버튼 숨김. 과거 품목 자동완성(datalist)은 그대로 두어 키보드 위 자동완성 칩은 계속 동작하도록 유지하고, 입력 칸 오른쪽의 ▼ 화살표와 그 자리 여백만 없앴습니다. 납품 일자 같은 날짜 입력 칸의 달력 아이콘은 그대로 표시됩니다.</span>
