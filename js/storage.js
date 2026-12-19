@@ -17,6 +17,7 @@ function saveToLocal() {
         localStorage.setItem('p_orders',  JSON.stringify(ordersToSave));
         localStorage.setItem('prices',    JSON.stringify(prices));
         localStorage.setItem('p_stock',   JSON.stringify(stockToSave));
+        if (typeof _dataSig === 'function') _lastSavedSig = _dataSig();   // ★ v195: 저장된 상태 기준 재설정
     } catch(e) {
         // ── 자동 긴급 정리: 기존 키 먼저 제거 → 공간 확보 → 경량 재저장 ──
         toast('⚠️ 저장공간 부족 → 자동 정리 중...', 'var(--orange)');
@@ -299,12 +300,19 @@ function normalizeBackupData(data) {
         }
     });
 
-    const stock_out = toArray(data.stockItems || data.stock || []).map(si => si ? {
-        id: si.id || _uid(), name: si.name || '', qty: Number(si.qty ?? 0),
-        unit: si.unit || '개', low: Number(si.low ?? 10), danger: Number(si.danger ?? 3),
-        note: si.note || '', log: Array.isArray(si.log) ? si.log : [],
-        updatedAt: si.updatedAt || new Date().toISOString()
-    } : null).filter(Boolean);
+    const stock_out = toArray(data.stockItems || data.stock || []).map(si => si ? (() => {
+        // ★ v195: 외부 백업 JSON의 숫자 id 를 문자열로 통일(state.js 로드 정규화와 동일) + 카드 순서·이월일 보존
+        const o = {
+            id: String(si.id || _uid()), name: si.name || '', qty: Number(si.qty ?? 0),
+            unit: si.unit || '개', low: Number(si.low ?? 10), danger: Number(si.danger ?? 3),
+            note: si.note || '', log: Array.isArray(si.log) ? si.log : [],
+            updatedAt: si.updatedAt || new Date().toISOString()
+        };
+        if (si.lastCarryDate) o.lastCarryDate = si.lastCarryDate;
+        const _so = Number(si.sortOrder);
+        if (si.sortOrder !== undefined && si.sortOrder !== null && si.sortOrder !== '' && isFinite(_so)) o.sortOrder = _so;
+        return o;
+    })() : null).filter(Boolean);
     return { clients: clients_out, orders: orders_out, stockItems: stock_out };
 }
 
@@ -550,10 +558,27 @@ function _saveAndFlush() {
     saveToLocal();
 }
 
+// ★ v195: 데이터 서명 — 내용이 실제로 바뀐 저장에만 '로컬 변경 시각'을 갱신하기 위함
+function _dataSig() {
+    try { return dataHash(clients) + '|' + dataHash(orders) + '|' + dataHash(prices) + '|' + dataHash(stockItems); }
+    catch (e) { return null; }
+}
+let _lastSavedSig = _dataSig();   // 로드 직후 상태 기준
+
 function saveData(immediate) {
     invalidateOrdersCache();
-    _localWriteTime = Date.now();
-    localStorage.setItem('lastLocalUpdated', new Date().toISOString()); // 로컬 변경 시각 기록
+    // ★ v195 fix: 내용이 그대로인 저장(예: 재고 탭 첫 진입의 이월 계산이 바꿀 게 없을 때)이
+    //   lastLocalUpdated만 앞당기면, 다음 자동 연결이 '로컬이 더 최신'으로 오판해
+    //   서버의 거래처·재고·단가를 통째로 덮어쓰게 된다(다른 기기 변경이 사라질 수 있음).
+    //   → 내용이 실제로 바뀐 경우에만 로컬 변경 시각을 갱신한다.
+    _cleanPrices();
+    const _sig = _dataSig();
+    const _changed = _sig === null || _lastSavedSig === null || _sig !== _lastSavedSig;
+    if (_sig !== null) _lastSavedSig = _sig;
+    if (_changed) {
+        _localWriteTime = Date.now();
+        localStorage.setItem('lastLocalUpdated', new Date().toISOString()); // 로컬 변경 시각 기록
+    }
     saveToLocal();
     if (isConnected) {
         if (immediate && !_syncGuard && !_flushSyncInProgress) {

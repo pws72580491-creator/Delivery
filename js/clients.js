@@ -188,7 +188,7 @@ function _clientCardHTML(c, statsMap, q) {
     let maxAgeDays = 0;
     if (unpaidAmt > 0) {
         const today = todayKST();
-        orders.forEach(o => {
+        _myAllOrders().forEach(o => {
             if ((o.clientId === c.id || o.clientName === c.name) && !o.isPaid) {
                 const days = Math.floor((new Date(today) - new Date(o.date)) / 86400000);
                 if (days > maxAgeDays) maxAgeDays = days;
@@ -206,11 +206,11 @@ function _clientCardHTML(c, statsMap, q) {
 
     // ── 오늘 납품한 거래처만: 가장 최근 메모 뱃지 ──
     const _todayStr = todayKST();
-    const _hasTodayOrder = orders.some(o =>
+    const _hasTodayOrder = _myAllOrders().some(o =>
         o.clientName === c.name && o.date === _todayStr);
     let lastMemoHtml = '';
     if (_hasTodayOrder) {
-        const _lastMemo = orders
+        const _lastMemo = _myAllOrders()
             .filter(o => o.clientName === c.name && o.note && o.note.trim())
             .sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.id || '').localeCompare(a.id || ''))
             [0];
@@ -228,7 +228,7 @@ function _clientCardHTML(c, statsMap, q) {
         <div class="client-card ${ageCls}" onclick="toggleClientTooltip(event, this)">
             ${(() => {
                 // 이 거래처의 최근 메모 3개
-                const memos = (orders||[])
+                const memos = _myAllOrders()
                     .filter(o => o.clientName === c.name && o.note && o.note.trim())
                     .sort((a,b) => (b.date||'').localeCompare(a.date||''))
                     .slice(0, 3);
@@ -266,7 +266,7 @@ function quickDeliver(id, name) {
         // 미수금 힌트 표시
         const hint = document.getElementById('clientUnpaidHint');
         if (hint) {
-            const unpaidOrders = orders.filter(o => o.clientId === id && !o.isPaid);
+            const unpaidOrders = _myAllOrders().filter(o => (o.clientId === id || o.clientName === name) && !o.isPaid);
             const unpaidAmt = unpaidOrders.reduce((s,o)=>s+o.total-(o.paidAmount||0), 0);
             if (unpaidAmt > 0) {
                 hint.textContent = `💸 현재 미수금: ${fmt(unpaidAmt)}원 (${unpaidOrders.length}건)`;

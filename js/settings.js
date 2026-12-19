@@ -145,8 +145,10 @@ function _excelPayMethod(o) {
 
 function exportHistoryExcel() {
     if (!_xlsxReady()) return;
-    if (!orders.length) return toast('❗ 내보낼 데이터가 없습니다');
-    const rows = [...orders].sort((a,b)=>(a.date||"").localeCompare(b.date||"")).flatMap(o => {
+    // ★ v195: 내역 탭과 같은 기준(내 전표 + 내가 대납한 공유 전표)
+    const _mine = _myAllOrders();
+    if (!_mine.length) return toast('❗ 내보낼 데이터가 없습니다');
+    const rows = [..._mine].sort((a,b)=>(a.date||"").localeCompare(b.date||"")).flatMap(o => {
         if ((o.items||[]).length === 0) {
             return [{ 날짜: o.date, 거래처: o.clientName, 품목: '(오프라인 저장 — 품목 상세 없음)', 수량: '-', 단가: '-', 금액: o.total, 합계: o.total, 납품상태: o.isPaid?'완납':'미수', 타인거래: o.isVoid?'Y':'', 반품회수: o.isReturn?'Y':'', 회수사유: o.returnReason||'', 재고반영: o.isReturn?(o.noStock?'미반영':'입고'):'', 원납품일: o.returnOfDate||'', 메모: o.note||'' }];
         }
@@ -171,7 +173,7 @@ function exportSettlementExcel() {
     if (settleUnit === 'daily') {
         const date = document.getElementById('settlementDateDaily').value;
         if (!date) return toast('❗ 날짜를 선택하세요');
-        const filtered = applyPayFilter(orders.filter(o=>o.date===date));
+        const filtered = applyPayFilter(_myAllOrders().filter(o=>o.date===date));
         if (!filtered.length) return toast('❗ 해당 날짜 데이터가 없습니다');
         const rows = filtered.map(o=>({ 날짜:o.date, 거래처:o.clientName, 품목:(o.items||[]).map(i=>`${i.name}(${Math.abs(i.qty)})`).join(','), 금액:o.total, 수금상태:o.isReturn?'반품/회수':(o.isPaid?'완납':'미수'), 수금방법:_excelPayMethod(o), 메모:o.note||'' }));
         const ws = XLSX.utils.json_to_sheet(rows);
@@ -183,7 +185,7 @@ function exportSettlementExcel() {
     if (settleUnit === 'quarterly') {
         const year = document.getElementById('settlementYear').value;
         if (!year) return toast('❗ 연도를 선택하세요');
-        const filtered = applyPayFilter(orders.filter(o=>o.date?.startsWith(String(year))));
+        const filtered = applyPayFilter(_myAllOrders().filter(o=>o.date?.startsWith(String(year))));
         if (!filtered.length) return toast('❗ 해당 연도 데이터가 없습니다');
         const qMap = { '1분기':{매출:0,수금:0,건수:0}, '2분기':{매출:0,수금:0,건수:0}, '3분기':{매출:0,수금:0,건수:0}, '4분기':{매출:0,수금:0,건수:0} };
         // ★ v123 fix: 할인 완납 전표는 실청구액(total-discount)으로 집계 — 원래 raw total을 그대로 더해
@@ -206,7 +208,7 @@ function exportSettlementExcel() {
     // 기본 월별
     const month = document.getElementById('settlementMonth').value;
     if (!month) return toast('❗ 정산 월을 선택하세요');
-    const filtered = applyPayFilter(orders.filter(o=>o.date?.startsWith(month)));
+    const filtered = applyPayFilter(_myAllOrders().filter(o=>o.date?.startsWith(month)));
     if (!filtered.length) return toast('❗ 해당 월 데이터가 없습니다');
     const rows = filtered.map(o=>({ 날짜:o.date, 거래처:o.clientName, 품목:(o.items||[]).map(i=>`${i.name}(${Math.abs(i.qty)})`).join(','), 금액:o.total, 수금상태:o.isReturn?'반품/회수':(o.isPaid?'완납':'미수'), 수금방법:_excelPayMethod(o), 메모:o.note||'' }));
     const ws = XLSX.utils.json_to_sheet(rows);

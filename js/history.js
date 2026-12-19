@@ -457,6 +457,8 @@ function openQuickPay(orderId) {
     document.getElementById('qpDiscountPreview').textContent = '';
     document.getElementById('quickPayOverlay').classList.add('open');
     document.getElementById('quickPayPopup').classList.add('open');
+    // ★ v195 fix: 팝업도 열릴 때 히스토리 상태를 push 해야 뒤로가기로 닫힌다(예전엔 단독으로 열린 팝업에서 뒤로가기가 앱을 벗어났다)
+    if (typeof _pushModalHistory === 'function') _pushModalHistory();
 }
 
 function toggleQpDiscount() {
@@ -470,7 +472,9 @@ function toggleQpDiscount() {
 
 function updateQpDiscountPreview() {
     const orderId = document.getElementById('qpOrderId').value;
-    const o = orders.find(x => x.id === orderId);
+    // ★ v195 fix: 공유 전표도 _findOrderAnywhere 로 찾는다 — 예전엔 orders(내 전표)만 뒤져서
+    //   공유 전표 할인완납 때 미리보기가 표시되지 않았다.
+    const o = _findOrderAnywhere(orderId)?.order;
     if (!o) return;
     const remain  = o.total - (o.paidAmount || 0);
     const input   = _moneyVal('qpDiscountAmt');
@@ -543,6 +547,7 @@ function openQuickPayFromStatement(orderId, clientName, month) {
 function closeQuickPay(paid = false) {
     document.getElementById('quickPayOverlay').classList.remove('open');
     document.getElementById('quickPayPopup').classList.remove('open');
+    if (typeof _syncModalHistoryFlag === 'function') _syncModalHistoryFlag();
     // 결제 완료 후 명세표가 열려있으면 갱신, 취소면 컨텍스트만 초기화
     if (_qpStatementCtx) {
         const { clientName, month } = _qpStatementCtx;
@@ -600,21 +605,26 @@ function toggleVoidOrder(id) {
     //   그 뒤 삭제·수정하면 차감된 적 없는 수량이 재고에 더해지거나 이중 차감됐다.
     let stockAdjusted = false;
     if (stockAutoDeduct && !o.isReturn && !o.delegatedBy) {
-        const qtyMap = {};
-        (o.items || []).forEach(it => {
-            const key = normItemName(it.name);
-            qtyMap[key] = (qtyMap[key] || 0) + (Number(it.qty) || 0);
-        });
         const reasonLabel = wasVoid ? '타인거래→내거래 전환반영' : '내거래→타인거래 전환복구';
-        Object.keys(qtyMap).forEach(key => {
-            const qty = qtyMap[key];
-            if (!qty) return;
-            const itemName = ((o.items || []).find(it => normItemName(it.name) === key) || {}).name || key;
-            const si = findStockByName(itemName);
+        // ★ v195 fix: 재고가 모자라 일부만 차감된 전표(deducted)를 반영한다.
+        //   · 내거래 → 타인거래: 실제 차감됐던 양(_itemStockQty)만 복구하고 deducted 표시는 지운다.
+        //     (예전엔 주문 수량을 복구해 재고 5에서 10개 납품 → 타인거래 전환 시 10개가 복구됐다)
+        //   · 타인거래 → 내거래: 수량만큼(재고 한도 내) 차감하고, 실제 변동을 deducted 에 기록한다.
+        //     (예전엔 deducted를 전혀 기록하지 않아 나중에 삭제할 때 주문 수량 전체가 복구됐다)
+        (o.items || []).forEach(it => {
+            const si = findStockByName(it.name);
             if (!si) return;
             const before = si.qty;
-            // 타인거래 → 내거래: 수량만큼 차감 / 내거래 → 타인거래: 수량만큼 복구
-            si.qty = Math.max(0, +(before + (newIsVoid ? qty : -qty)).toFixed(6));
+            if (newIsVoid) {
+                const restoreQ = _itemStockQty(it);            // 내거래일 때 실제로 차감돼 있던 양(양수)
+                si.qty = Math.max(0, +(before + restoreQ).toFixed(6));
+                delete it.deducted;                            // 타인거래 전표는 재고에 반영되지 않음
+            } else {
+                const want = Number(it.qty) || 0;
+                si.qty = Math.max(0, +(before - want).toFixed(6));
+                const delta = +(si.qty - before).toFixed(6);   // 실제 변동(음수)
+                if (delta !== -want) it.deducted = delta; else delete it.deducted;
+            }
             const actual = +(si.qty - before).toFixed(6);
             if (actual === 0) return;
             (si.log = si.log || []).unshift({
@@ -1089,10 +1099,13 @@ async function saveOrderEdit() {
         const reasonLabelShared = wasVoidShared ? '타인거래→내거래 전환반영' : (newIsVoidShared ? '내거래→타인거래 전환복구' : (wasNoStockS !== newNoStockS ? '회수 재고반영 변경' : '공유대납수정보정'));
         if (doStockShared) {
             const oldMap = {};
+            // ★ v195 fix: 실제로 재고에 반영돼 있던 양 (부분 차감 deducted 포함)
+            const oldReflected = {};
             if (!wasVoidShared && !wasNoStockS) {
                 oldItemsShared.forEach(it => {
                     const key = normItemName(it.name);
                     oldMap[key] = (oldMap[key]||0) + (Number(it.qty)||0);
+                    oldReflected[key] = (oldReflected[key]||0) + _itemStockQty(it);
                 });
             }
             const newMap = {};
@@ -1104,7 +1117,10 @@ async function saveOrderEdit() {
             }
             const allKeys = new Set([...Object.keys(oldMap), ...Object.keys(newMap)]);
             allKeys.forEach(key => {
-                const diff = (newMap[key]||0) - (oldMap[key]||0);
+                // ★ v195 fix: 내거래→타인거래 전환은 '실제 차감됐던 양'만 복구한다
+                const diff = (newIsVoidShared && !wasVoidShared)
+                    ? -(oldReflected[key]||0)
+                    : (newMap[key]||0) - (oldMap[key]||0);
                 if (diff === 0) return;
                 const itemName = (items.find(it=>normItemName(it.name)===key)||oldItemsShared.find(it=>normItemName(it.name)===key)||{}).name||key;
                 const si = findStockByName(itemName);
@@ -1116,7 +1132,9 @@ async function saveOrderEdit() {
         }
 
         // ★ v191p2: deducted(실제 재고 변동량)를 보존·갱신해 함께 저장한다
-        const patch = { date, items: _applyOeditDeducted(items, oldItemsShared, sharedStockAdj), total, note };
+        // ★ v195 fix: 수정 전이 타인거래·재고 미반영 회수였으면 '되돌릴 수량'의 기준이 0이어야 한다
+        //   (예전엔 그 전표 품목의 주문 수량을 기준으로 삼아, 타인거래→내거래 전환 시 deducted 가 과대 기록됐다)
+        const patch = { date, items: _applyOeditDeducted(items, (wasVoidShared || wasNoStockS) ? [] : oldItemsShared, sharedStockAdj), total, note };
         patch.isVoid = newIsVoidShared;
         if (o.isReturn) {
             patch.noStock = newNoStockS ? true : null;
@@ -1176,10 +1194,13 @@ async function saveOrderEdit() {
     if (stockAutoDeduct && !o.delegatedBy && !(wasVoid && newIsVoid) && !(wasNoStock && newNoStock)) {
         // 수정 전 품목 맵 { 정규화된이름: qty } — 타인거래였다면 반영된 적 없으므로 비워둠
         const oldMap = {};
+        // ★ v195 fix: 실제로 재고에 반영돼 있던 양 (부분 차감 deducted 포함)
+        const oldReflected = {};
         if (!wasVoid && !wasNoStock) {
             (o.items||[]).forEach(it => {
                 const key = normItemName(it.name);
                 oldMap[key] = (oldMap[key]||0) + (Number(it.qty)||0);
+                oldReflected[key] = (oldReflected[key]||0) + _itemStockQty(it);
             });
         }
         // 수정 후 품목 맵 — 타인거래로 끝나면 재고에 반영되는 수량은 0
@@ -1196,7 +1217,10 @@ async function saveOrderEdit() {
         allKeys.forEach(key => {
             const oldQty = oldMap[key]||0;
             const newQty = newMap[key]||0;
-            const diff   = newQty - oldQty; // 양수면 더 납품, 음수면 덜 납품
+            // ★ v195 fix: 내거래→타인거래 전환은 주문 수량이 아니라 '실제 차감됐던 양'만 복구한다
+            const diff   = (newIsVoid && !wasVoid)
+                ? -(oldReflected[key]||0)
+                : newQty - oldQty; // 양수면 더 납품, 음수면 덜 납품
             if (diff === 0) return;
             // 품목명은 newMap에 있으면 새 이름으로, 없으면 oldMap 이름으로 탐색
             const itemName = (_oeditItems.find(it=>normItemName(it.name)===key)||o.items.find(it=>normItemName(it.name)===key)||{}).name||key;
@@ -1221,12 +1245,14 @@ async function saveOrderEdit() {
     }
 
     // ★ v191p2: deducted(실제 재고 변동량)를 보존하고 이번 수정의 재고 보정분을 반영한다
+    // ★ v195 fix: 수정 전이 타인거래·재고 미반영 회수였으면 '되돌릴 수량'의 기준이 0이어야 한다
+    //   (예전엔 그 전표 품목의 주문 수량을 기준으로 삼아, 타인거래→내거래 전환 시 deducted 가 과대 기록됐다)
     const items = _applyOeditDeducted(_oeditItems.map(it => ({
         name:  (it.name||'').trim(),
         qty:   Number(it.qty)   || 0,
         price: Number(it.price) || 0,
         total: (Number(it.qty)||0) * (Number(it.price)||0)
-    })), o.items, _oeditStockAdj);
+    })), (wasVoid || wasNoStock) ? [] : o.items, _oeditStockAdj);
     const total = items.reduce((s, it) => s + it.total, 0);
 
     o.date  = date;

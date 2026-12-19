@@ -725,7 +725,13 @@ async function _loadSharedClientsFromWs() {
                     ..._sharedOrdersCache.filter(o => o._sharedWsId !== wsId),
                     ...wsOrders,
                 ];
+                // ★ v195: 공유 전표 캐시 변경 → 거래처 카드 합계 등 파생 캐시 무효화 후 재렌더
+                if (typeof invalidateOrdersCache === 'function') invalidateOrdersCache();
                 renderOrders(); // 내역 탭 즉시 갱신
+                if (typeof renderDashboard === 'function' && document.getElementById('pane-dashboard')?.classList.contains('active')) renderDashboard();
+                if (typeof renderUnpaid === 'function' && document.getElementById('pane-unpaid')?.classList.contains('active')) renderUnpaid();
+                if (typeof renderClients === 'function' && document.getElementById('pane-clients')?.classList.contains('active')) renderClients();
+                if (typeof updateNavBadges === 'function') updateNavBadges();
             };
 
             ordersRef.on('value', ordersCb, e => console.warn('[공유리스너]', wsId, e));

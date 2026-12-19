@@ -122,7 +122,7 @@ function renderSummaryBox(totalSales, paidAmount, unpaidAmount) {
 function renderSettlement() {
     const month = document.getElementById('settlementMonth').value;
     if (!month) return;
-    let filtered = applyPayFilter(orders.filter(o=>!o.delegatedBy && o.date?.startsWith(month)));
+    let filtered = applyPayFilter(_myAllOrders().filter(o=>o.date?.startsWith(month)));
     // ★ 그룹 필터
     if (window._settleGroupFilterActive) {
         filtered = filtered.filter(o => window._settleGroupFilterActive.has(o.clientName));
@@ -165,7 +165,7 @@ function renderSettlementDaily() {
     const [yr, mo, dd] = date.split('-');
     const dateLabel = `${yr}년 ${parseInt(mo)}월 ${parseInt(dd)}일 (${dow})`;
 
-    let dayOrders = applyPayFilter(orders.filter(o => !o.delegatedBy && o.date === date));
+    let dayOrders = applyPayFilter(_myAllOrders().filter(o => o.date === date));
     const _et = o => o.isPaid && o.discount > 0 ? o.total - o.discount : o.total;
     const totalSales  = dayOrders.reduce((s,o)=>s+_et(o),0);
     const paidAmount  = dayOrders.reduce((s,o)=>s+_actualPaid(o),0);
@@ -237,7 +237,7 @@ function renderSettlementQuarterly() {
         { label:'4분기', months:['10','11','12'], emoji:'❄️' },
     ];
 
-    let allYearOrders = applyPayFilter(orders.filter(o=>!o.delegatedBy && o.date?.startsWith(String(year))));
+    let allYearOrders = applyPayFilter(_myAllOrders().filter(o=>o.date?.startsWith(String(year))));
     const _et = o => o.isPaid && o.discount > 0 ? o.total - o.discount : o.total;
     const yearTotal  = allYearOrders.reduce((s,o)=>s+_et(o),0);
     const yearPaid   = allYearOrders.reduce((s,o)=>s+_actualPaid(o),0);
@@ -245,12 +245,12 @@ function renderSettlementQuarterly() {
 
     const qData = quarters.map(q => {
         const mos = q.months.map(m=>`${year}-${m}`);
-        const list = applyPayFilter(orders.filter(o=> !o.delegatedBy && mos.some(m=>o.date?.startsWith(m))));
+        const list = applyPayFilter(_myAllOrders().filter(o=> mos.some(m=>o.date?.startsWith(m))));
         const sales  = list.reduce((s,o)=>s+_et(o),0);
         const paid   = list.reduce((s,o)=>s+_actualPaid(o),0);
         // 월별 세부
         const monthRows = q.months.map(m => {
-            const ml = applyPayFilter(orders.filter(o=>!o.delegatedBy && o.date?.startsWith(`${year}-${m}`)));
+            const ml = applyPayFilter(_myAllOrders().filter(o=>o.date?.startsWith(`${year}-${m}`)));
             const ms = ml.reduce((s,o)=>s+_et(o),0);
             const mp = ml.reduce((s,o)=>s+_actualPaid(o),0);
             return { month:`${year}-${m}`, sales:ms, paid:mp, unpaid:_sumUnpaidByClient(ml), count:ml.length };
@@ -603,10 +603,18 @@ async function showClientStatement(clientName, month) {
                     //   delegatedBy가 내 wsId가 아니면(=다른 사용자가 대납) 제외
                     //   → 내가 직접 대납한 거래만 명세표에 포함
                     if (!o.delegatedBy || o.delegatedBy !== myWsId) return;
-                    sharedOrders.push({ ...o, _sharedWsId: wsId });
+                    sharedOrders.push({ ...o, _sharedWsId: wsId, _mySharedEntry: true });
                 });
             } catch(e) { /* 접근 불가 워크스페이스 무시 */ }
         }));
+    }
+    // ★ v195: 오프라인·미연결이거나 실시간 리스너가 아직 캐시를 못 채운 경우에도
+    //   내가 대납한 공유 전표 캐시(_sharedOrdersCache)를 명세표에 포함(서버에서 받은 것과 id 중복 제거)
+    {
+        const _sharedIds = new Set(sharedOrders.map(o => o.id));
+        (typeof _sharedOrdersCache !== 'undefined' ? _sharedOrdersCache : [])
+            .filter(o => (o._mySharedEntry || !o.delegatedBy) && o.clientName === clientName && !_sharedIds.has(o.id))
+            .forEach(o => sharedOrders.push({ ...o, _mySharedEntry: true }));
     }
     const hasShared = sharedOrders.length > 0;
     _statSharedCtx = { clientName, list: sharedOrders }; // ★ v175
@@ -614,7 +622,7 @@ async function showClientStatement(clientName, month) {
     // ★ v175: 남이 대납한 전표(delegatedBy)는 내 매출·미수에서 제외하는 것이 앱 전체 정책(정산·대시보드·내역) —
     //   명세표 화면만 이를 포함하고 있어 이미지·문자·카톡 금액과 달랐다. 내가 대납한 전표는 sharedOrders로 들어온다.
     const allOrders = [
-        ...orders.filter(o => !o.delegatedBy).map(o => ({ ...o, _sharedWsId: null })),
+        ...orders.filter(o => !o.delegatedBy || o._mySharedEntry).map(o => ({ ...o, _sharedWsId: null })),
         ...sharedOrders,
     ];
 
@@ -660,13 +668,13 @@ async function showClientStatement(clientName, month) {
                     ${_methodBadgeHtml(o.paidMethod)}
                     ${o.paidNote ? `<span style="font-size:10px;color:var(--text2);background:var(--surf3);padding:1px 6px;border-radius:4px;">📝 ${escapeHtml(o.paidNote)}</span>` : ''}
                     <span style="margin-left:auto;font-size:10px;color:var(--red);font-weight:700;">잔여 ${fmt(carryRemain)}원</span>
-                    <button onclick="openPayEdit('${o.id||''}','${escapeAttr(clientName)}','${escapeAttr(month)}')" style="padding:3px 8px;border-radius:6px;border:1px solid #60a5fa44;background:#60a5fa18;color:#60a5fa;font-size:10px;font-weight:700;cursor:pointer;">✏️ 수정</button>
+                    <button onclick="openPayEdit('${escapeAttr(o.id||'')}','${escapeAttr(clientName)}','${escapeAttr(month)}')" style="padding:3px 8px;border-radius:6px;border:1px solid #60a5fa44;background:#60a5fa18;color:#60a5fa;font-size:10px;font-weight:700;cursor:pointer;">✏️ 수정</button>
                 </div>
             </td>
         </tr>` : '';
         return `
-        <tr style="background:var(--surf3);cursor:pointer;" onclick="openQuickPayFromStatement('${o.id||''}','${escapeAttr(clientName)}','${escapeAttr(month)}')" title="탭하여 결제 처리">
-            <td style="color:var(--orange);font-size:12px;" onclick="event.stopPropagation();_toggleAccum('carry_${ci}',this.closest('tr'))" title="탭하여 이월 누계 보기">${o.date} <span style="font-size:9px;color:var(--text3);">📊</span> <span style="font-size:9px;color:var(--text3);" onclick="event.stopPropagation();showOrderDetail('${o.id||''}')">🔍</span></td>
+        <tr style="background:var(--surf3);cursor:pointer;" onclick="openQuickPayFromStatement('${escapeAttr(o.id||'')}','${escapeAttr(clientName)}','${escapeAttr(month)}')" title="탭하여 결제 처리">
+            <td style="color:var(--orange);font-size:12px;" onclick="event.stopPropagation();_toggleAccum('carry_${ci}',this.closest('tr'))" title="탭하여 이월 누계 보기">${o.date} <span style="font-size:9px;color:var(--text3);">📊</span> <span style="font-size:9px;color:var(--text3);" onclick="event.stopPropagation();showOrderDetail('${escapeAttr(o.id||'')}')">🔍</span></td>
             <td style="font-size:11px;">${_fmtItems(o)}</td>
             <td class="text-right" style="color:var(--orange);" onclick="event.stopPropagation();_toggleAccum('carry_${ci}',this.closest('tr'))" title="탭하여 이월 누계 보기">${fmt(o.total)}원${carryPartial?`<br><small style="color:#60a5fa;">수금 ${fmt(o.paidAmount)}원</small>`:''}</td>
             <td class="text-center"><span class="pay-badge unpaid" style="cursor:default;font-size:9px;">이월</span></td>
@@ -708,23 +716,23 @@ async function showClientStatement(clientName, month) {
                     ${_methodBadgeHtml(o.paidMethod)}
                     ${o.paidNote ? `<span style="font-size:10px;color:var(--text2);background:var(--surf3);padding:1px 6px;border-radius:4px;">📝 ${escapeHtml(o.paidNote)}</span>` : ''}
                     <span style="margin-left:auto;font-size:10px;color:var(--red);font-weight:700;">잔여 ${fmt(remain)}원</span>
-                    <button onclick="openPayEdit('${o.id||''}','${escapeAttr(clientName)}','${escapeAttr(month)}')" style="padding:3px 8px;border-radius:6px;border:1px solid #60a5fa44;background:#60a5fa18;color:#60a5fa;font-size:10px;font-weight:700;cursor:pointer;">✏️ 수정</button>
+                    <button onclick="openPayEdit('${escapeAttr(o.id||'')}','${escapeAttr(clientName)}','${escapeAttr(month)}')" style="padding:3px 8px;border-radius:6px;border:1px solid #60a5fa44;background:#60a5fa18;color:#60a5fa;font-size:10px;font-weight:700;cursor:pointer;">✏️ 수정</button>
                 </div>
             </td>
         </tr>` : '';
         // 공유 내역도 클릭 가능 (수정/결제 가능) / 반품·회수는 결제 대상이 아니므로 상세보기로
         const rowClick = o.isReturn
-            ? `showOrderDetail('${o.id||''}')`
+            ? `showOrderDetail('${escapeAttr(o.id||'')}')`
             : o.isPaid
-                ? `showOrderDetail('${o.id||''}')`
-                : `openQuickPayFromStatement('${o.id||''}','${escapeAttr(clientName)}','${escapeAttr(month)}')`;
+                ? `showOrderDetail('${escapeAttr(o.id||'')}')`
+                : `openQuickPayFromStatement('${escapeAttr(o.id||'')}','${escapeAttr(clientName)}','${escapeAttr(month)}')`;
         const rowTitle  = o._sharedWsId ? `📦 공유 내역 (${o._sharedWsId}) — 탭하여 처리` : o.isReturn ? '탭하여 상세 보기' : o.isPaid ? '탭하여 상세 보기' : '탭하여 결제 처리';
         const rowAccent = o._sharedWsId ? 'background:rgba(99,102,241,0.05);' : o.isReturn ? 'background:rgba(229,68,68,0.04);' : !o.isPaid ? 'background:rgba(239,68,68,0.04);' : '';
         const rowOnclick = rowClick ? `onclick="${rowClick}"` : '';
         const rowCursor  = rowClick ? 'cursor:pointer;' : 'cursor:default;';
         // ★ v116: 날짜·금액 셀 클릭 → 전역 _toggleAccum(idx, tr) 호출
         return `<tr style="${rowCursor}${rowAccent}" ${rowOnclick} title="${rowTitle}">
-            <td onclick="event.stopPropagation();_toggleAccum(${idx},this.closest('tr'))" title="탭하여 누계 보기" style="cursor:pointer;">${o.date} <span style="font-size:9px;color:var(--text3);">📊</span> <span style="font-size:9px;color:var(--text3);" onclick="event.stopPropagation();showOrderDetail('${o.id||''}')" title="상세보기">🔍</span></td>
+            <td onclick="event.stopPropagation();_toggleAccum(${idx},this.closest('tr'))" title="탭하여 누계 보기" style="cursor:pointer;">${o.date} <span style="font-size:9px;color:var(--text3);">📊</span> <span style="font-size:9px;color:var(--text3);" onclick="event.stopPropagation();showOrderDetail('${escapeAttr(o.id||'')}')" title="상세보기">🔍</span></td>
             <td style="font-size:11px;">${_fmtItems(o)}${sharedBadge}${returnBadge}</td>
             <td class="text-right" onclick="event.stopPropagation();_toggleAccum(${idx},this.closest('tr'))" title="탭하여 누계 보기" style="cursor:pointer;">${fmt(o.total)}원</td>
             <td class="text-center">${statBadge}</td>
@@ -769,7 +777,7 @@ async function showClientStatement(clientName, month) {
             if (!partialOrders.length) return '';
             const rows = partialOrders.map(o => {
                 const isCarry = o.date < monthStart;
-                const oId = o.id || '';
+                const oId = escapeAttr(o.id || '');   // ★ v195: onclick 속성용 이스케이프
                 return `<div style="display:flex;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid var(--border);flex-wrap:wrap;">
                     <div style="min-width:72px;font-size:11px;color:${isCarry?'var(--orange)':'var(--text2)'};">${o.date}${isCarry?' <span style="font-size:9px;">(이월)</span>':''}</div>
                     <div style="flex:1;font-size:11px;color:var(--text2);min-width:80px;">${escapeHtml((o.items||[]).map(i=>i.name).join(', '))}</div>
@@ -1830,12 +1838,15 @@ function bulkPayClient(clientName, month) {
         `${clientName} · ${unpaidList.length}건 · ${fmt(total)}원 전체 완납`;
     document.getElementById('bulkPayOverlay').classList.add('open');
     document.getElementById('bulkPayPopup').classList.add('open');
+    // ★ v195 fix: 팝업도 열릴 때 히스토리 상태를 push 해야 뒤로가기로 닫힌다
+    if (typeof _pushModalHistory === 'function') _pushModalHistory();
 }
 
 function closeBulkPayPopup() {
     document.getElementById('bulkPayOverlay').classList.remove('open');
     document.getElementById('bulkPayPopup').classList.remove('open');
     _bulkPayState = null;
+    if (typeof _syncModalHistoryFlag === 'function') _syncModalHistoryFlag();
 }
 
 async function _doBulkPay(selectedMethod) {

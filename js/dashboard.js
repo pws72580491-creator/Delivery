@@ -6,7 +6,8 @@ function renderDashboard() {
     const month = todayKST().slice(0,7);
     // ★ v166 정책: 타인거래는 '당일 매출'(7일 차트·오늘 거래·내역 요약)에는 포함하지 않지만,
     //   월 단위 집계(이번달 매출·거래처 월 매출·6개월 차트)에는 포함한다. (v164의 제외 변경을 원복)
-    const curr  = orders.filter(o=>o.date?.startsWith(month) && !o.delegatedBy);
+    // ★ v195: 내가 대납한 공유 전표(_mySharedEntry)도 내 매출에 포함(내역·일보와 같은 기준)
+    const curr  = _myAllOrders().filter(o=>o.date?.startsWith(month));
     const _et   = o => o.isPaid && o.discount > 0 ? o.total - o.discount : o.total;
     const sales  = curr.reduce((s,o)=>s+_et(o),0);
     // 미수금: 전체 기간 누적 미수금
@@ -16,7 +17,7 @@ function renderDashboard() {
     // ★ v189: 거래처별로 합산해 반품/회수를 같은 거래처 안에서만 상쇄하고, 한 거래처의 차감 여력(음수)이
     //   다른 거래처의 미수금을 깎지 않게 한다(아래 '미수금 현황' 목록과 같은 기준).
     // ★ v190p2: 화면마다 같은 기준을 쓰도록 state.js의 공통 집계(_sumUnpaidByClient)로 통일
-    const totalUnpaid = _sumUnpaidByClient(orders.filter(o => !o.isPaid));
+    const totalUnpaid = _sumUnpaidByClient(_myAllOrders().filter(o => !o.isPaid));
     document.getElementById('dashSales').textContent  = fmt(sales);
     document.getElementById('dashUnpaid').textContent = fmt(totalUnpaid);
 
@@ -26,7 +27,7 @@ function renderDashboard() {
     // ─── 최근 납품 내역 (최근 7건) ───
     const recentEl = document.getElementById('dashRecentSection');
     if (!recentEl) return;
-    const recent = [...orders].sort((a,b)=>(b.date||"").localeCompare(a.date||"")||b.createdAt?.localeCompare(a.createdAt||"")).slice(0,7);
+    const recent = _myAllOrders().sort((a,b)=>(b.date||"").localeCompare(a.date||"")||b.createdAt?.localeCompare(a.createdAt||"")).slice(0,7);
     if (!recent.length) {
         recentEl.innerHTML = '';
         return;
@@ -53,10 +54,10 @@ function renderDashboard() {
     const unpaidEl = document.getElementById('dashUnpaidSection');
     if (!unpaidEl) return;
     const clientUnpaidMap = {};
-    orders.forEach(o => {
+    // ★ v195: _myAllOrders() = 내 전표 + 내가 대납한 공유 전표(남이 대납한 전표는 이미 제외됨)
+    _myAllOrders().forEach(o => {
         if (o.isPaid) return;
-        if (o.delegatedBy) return; // ★ v178: 대납 전표는 미수 집계에서 제외(상단 미수 합계와 같은 기준)
-        const key = o.clientId || o.clientName;
+        const key = _orderClientKey(o);
         if (!clientUnpaidMap[key]) clientUnpaidMap[key] = { name: o.clientName||'(없음)', amt: 0, oldestDate: o.date, phone: '' };
         // ★ 반품/회수(음수 total)도 그대로 합산해 같은 거래처 미수금과 상쇄
         clientUnpaidMap[key].amt += (o.total - (o.paidAmount||0));
@@ -108,7 +109,7 @@ function _renderWeekBarChart() {
         label: d.slice(5),
         day: ['일','월','화','수','목','금','토'][kstDow(d)],
         isToday: d === today,
-        sales: orders.filter(o => o.date === d && !o.isVoid && !o.delegatedBy).reduce((s, o) => s + _et(o), 0)
+        sales: _myAllOrders().filter(o => o.date === d && !o.isVoid).reduce((s, o) => s + _et(o), 0)
     }));
     const maxVal = Math.max(...data.map(d => d.sales), 1);
     const weekTotal = data.reduce((s, d) => s + d.sales, 0);
@@ -157,15 +158,15 @@ function renderUnpaid() {
 
     // ── 거래처별 미수금 집계 ──
     const clientMap = {};
-    orders.forEach(o => {
+    // ★ v195: _myAllOrders() = 내 전표 + 내가 대납한 공유 전표(대시보드 미수 합계와 같은 기준·같은 목록)
+    _myAllOrders().forEach(o => {
         if (o.isPaid) return;
-        if (o.delegatedBy) return; // ★ v178: 대납 전표는 미수금 탭에서 제외(대시보드 미수 합계와 같은 기준)
         // ★ 주문별로 0 이상 자르지 않고 그대로(음수 가능) 합산 → 반품/회수가 같은
         //   거래처의 다른 미수금을 정확히 상쇄. 최종 amt는 아래에서 0 이상만 노출.
         // ★ v190p2: 청구액·수금액 계산을 공통 함수로 (할인 완납·반품 상쇄 기준 동일)
         const remain = _orderRemain(o);
         if (!remain) return;
-        const key = o.clientId || o.clientName;
+        const key = _orderClientKey(o);
         if (!clientMap[key]) clientMap[key] = {
             name: o.clientName || '(없음)', amt: 0, orders: [], oldestDate: o.date, phone: '', clientId: o.clientId
         };
@@ -294,7 +295,7 @@ function getLast7DaysData(type) {
     }
     return days.map(d => {
         // ★ v178: 대납(delegatedBy)은 제외, 매출은 7일 막대차트와 같이 타인거래(isVoid)도 제외, 미수는 부분 수금 반영
-        const dayOrders = orders.filter(o => o.date === d && !o.delegatedBy);
+        const dayOrders = _myAllOrders().filter(o => o.date === d);
         const _et = o => o.isPaid && o.discount > 0 ? o.total - o.discount : o.total;
         if (type === 'sales') return dayOrders.filter(o => !o.isVoid).reduce((s, o) => s + _et(o), 0);
         if (type === 'paid')  return dayOrders.reduce((s, o) => s + _actualPaid(o), 0);
@@ -327,7 +328,7 @@ function renderSettleBarChart(monthKey) {
         while (m <= 0) { m += 12; y--; }
         while (m > 12) { m -= 12; y++; }
         const ym = `${y}-${String(m).padStart(2,'0')}`;
-        const mos = orders.filter(o => o.date?.startsWith(ym) && !o.delegatedBy); // ★ v166 정책: 월 단위 차트는 타인거래 포함
+        const mos = _myAllOrders().filter(o => o.date?.startsWith(ym)); // ★ v166 정책: 월 단위 차트는 타인거래 포함 / ★ v195: 내가 대납한 공유 전표 포함
         const _et  = o => o.isPaid && o.discount > 0 ? o.total - o.discount : o.total;
         const total = mos.reduce((s, o) => s + _et(o), 0);
         const paid  = mos.reduce((s, o) => s + _actualPaid(o), 0);

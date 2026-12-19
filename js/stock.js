@@ -23,7 +23,9 @@ function normStock(s) {
         }
     }
     const _out = {
-        id:      s.id      || _uid(),
+        // ★ v195: 외부 백업 JSON의 숫자 id가 들어와도 문자열로 통일 (state.js 로드 정규화와 동일 기준 —
+        //   숫자 id가 남으면 카드의 onclick(문자열 id)과 s.id === id 비교가 실패해 재고 버튼이 먹지 않음)
+        id:      String(s.id || _uid()),
         name:    s.name    || '',
         qty,
         unit:    s.unit    || '개',
@@ -964,8 +966,16 @@ function refreshStockCarryover(silent = false) {
         // ※ 이전 버전에서 OFF일 때도 포함했으나, 이중차감/이전재고 왜곡 원인이 됨
         let deliveryDeduct = 0;
 
-        // ⑥ 이전재고 기반 오늘 재고 = 이전재고 + 오늘입고 - 오늘차감
-        const newQty = Math.max(0, prev.qty + todayIn - todayDeduct - deliveryDeduct);
+        // ★ v195 fix: 오늘 삭제된 '어제 이전' 전표의 삭제 복구(restore)는 오늘 재고를 바꾸지만
+        //   todayDeduct(원래 납품 날짜가 '오늘'인 복구만 상쇄)에서도 todayIn 에서도 빠져 있어,
+        //   오늘 첫 재고 탭 진입 전에 어제 전표를 삭제하면 이월 계산이 그 복구분을 지워 버렸다.
+        //   (restore qty는 부호가 있음 — 일반 납품 삭제는 +, 반품/회수 삭제는 −)
+        const restorePrev = todayLogs
+            .filter(l => l.type === 'restore' && (l.originalDate || l.date) !== today)
+            .reduce((s, l) => s + (Number(l.qty) || 0), 0);
+
+        // ⑥ 이전재고 기반 오늘 재고 = 이전재고 + 오늘입고 + 어제 이전 전표 삭제복구 - 오늘차감
+        const newQty = Math.max(0, prev.qty + todayIn + restorePrev - todayDeduct - deliveryDeduct);
         if (newQty === si.qty) {
             // 수치는 맞지만 lastCarryDate는 반드시 기록 (이중 이월 방지)
             si.lastCarryDate = today;

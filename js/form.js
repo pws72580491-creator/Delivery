@@ -469,6 +469,8 @@ async function openDeliveryConfirm() {
 
     document.getElementById('deliveryConfirmOverlay').classList.add('open');
     document.getElementById('deliveryConfirmPopup').classList.add('open');
+    // ★ v195 fix: 팝업도 열릴 때 히스토리 상태를 push 해야 뒤로가기로 닫힌다(입력 중인 품목이 날아가는 앱 이탈 방지)
+    if (typeof _pushModalHistory === 'function') _pushModalHistory();
     // 타인거래 · 반품/회수 토글 초기화
     _deliveryIsVoid = false;
     _deliveryIsReturn = false;
@@ -508,6 +510,7 @@ function _renderDeliveryConfirmSummary() {
 function closeDeliveryConfirm() {
     document.getElementById('deliveryConfirmOverlay').classList.remove('open');
     document.getElementById('deliveryConfirmPopup').classList.remove('open');
+    if (typeof _syncModalHistoryFlag === 'function') _syncModalHistoryFlag();
 }
 
 // ── 타인거래 토글 ──

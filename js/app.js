@@ -549,11 +549,12 @@ let _memoDetailClient = '';    // 상세 팝업에 표시 중인 거래처명
 function openMemoView() {
     _memoViewOffset = 0;
     document.getElementById('memoViewPopup').classList.add('open');
-    if (!_modalHistoryPushed) { history.pushState({ modalOpen: true }, ''); _modalHistoryPushed = true; }
+    if (typeof _pushModalHistory === 'function') _pushModalHistory();
     renderMemoView();
 }
 function closeMemoView() {
     document.getElementById('memoViewPopup').classList.remove('open');
+    if (typeof _syncModalHistoryFlag === 'function') _syncModalHistoryFlag();
 }
 
 function setMemoUnit(unit, btn) {
@@ -699,7 +700,7 @@ function openMemoDetail(clientName) {
         : `<div style="text-align:center;padding:36px 0;color:var(--text3);font-size:14px;">📭 메모가 없습니다</div>`;
 
     document.getElementById('memoDetailPopup').classList.add('open');
-    if (!_modalHistoryPushed) { history.pushState({ modalOpen: true }, ''); _modalHistoryPushed = true; }
+    if (typeof _pushModalHistory === 'function') _pushModalHistory();
 }
 
 async function deletePrevMemo(orderId) {
@@ -753,6 +754,7 @@ async function deleteMemoById(orderId) {
 
 function closeMemoDetail() {
     document.getElementById('memoDetailPopup').classList.remove('open');
+    if (typeof _syncModalHistoryFlag === 'function') _syncModalHistoryFlag();
 }
 
 // 메모 팝업

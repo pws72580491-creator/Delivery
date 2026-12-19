@@ -234,15 +234,16 @@ function _orderRemain(o) {
 //   전표별로 0 이상으로 자르지 않고 거래처별로 (청구액 − 수금액)을 모두 더한 뒤
 //   마지막에 거래처 단위로만 0 이상으로 자른다 → 반품/회수가 같은 거래처의 미수금에서 정확히 상쇄되고,
 //   한 거래처의 음수(차감 여력)가 다른 거래처의 미수금을 깎지 않는다. (대시보드 '미수금 현황'과 같은 기준)
-//   대납 전표(delegatedBy)는 어느 화면에서도 내 미수금이 아니므로 제외한다.
+//   ★ v195: 남이 대납한 전표(delegatedBy, 내가 대납한 _mySharedEntry 아님)는 내 미수금이 아니므로 제외하고,
+//           내가 대납한 공유 전표(_mySharedEntry)는 내 매출·미수에 포함한다(내역·일보와 같은 기준).
 function _clientUnpaidMap(list) {
     const m = {};
     for (const o of (list || [])) {
         if (o.isPaid) continue;        // 완납 전표는 미수 0 (모든 화면이 같은 기준)
-        if (o.delegatedBy) continue;   // 대납 전표는 내 미수금이 아님
+        if (o.delegatedBy && !o._mySharedEntry) continue;   // 남이 대납한 전표는 내 미수금이 아님
         const remain = _orderRemain(o);
         if (!remain) continue;
-        const key = o.clientId || o.clientName;
+        const key = _orderClientKey(o);
         m[key] = (m[key] || 0) + remain;
     }
     return m;
@@ -251,6 +252,23 @@ function _clientUnpaidMap(list) {
 // 거래처 단위로 상쇄한 뒤 음수를 버린 미수금 합계
 function _sumUnpaidByClient(list) {
     return Object.values(_clientUnpaidMap(list)).reduce((s, v) => s + Math.max(0, v), 0);
+}
+
+// ★ v195: 내 매출·미수 집계 공통 전표 목록 — 내역 탭·일보와 정확히 같은 기준.
+//   내 전표(orders) + 내가 대납한 공유 전표(_sharedOrdersCache 중 _mySharedEntry / delegatedBy 없음).
+//   남이 나에게 대납한 전표(orders의 delegatedBy, _mySharedEntry 없음)는 내 매출·미수가 아니므로 제외.
+//   대시보드·정산·미수·배지·거래처 카드 합계가 모두 이 목록을 써서 화면 간 금액이 일치한다.
+function _myAllOrders() {
+    const shared = (typeof _sharedOrdersCache !== 'undefined' && Array.isArray(_sharedOrdersCache)) ? _sharedOrdersCache : [];
+    return [...orders, ...shared].filter(o => o && (o._mySharedEntry || !o.delegatedBy));
+}
+
+// ★ v195: 거래처 집계 키 — 내 전표(clientId 있음)와 내가 대납한 공유 전표(clientId 없음)를 같은 거래처로 묶는다.
+//   clientId가 없으면 같은 이름의 거래처 id로 보정하고, 그래도 없으면 이름을 쓴다.
+function _orderClientKey(o) {
+    if (o.clientId) return o.clientId;
+    const c = (typeof clients !== 'undefined' && Array.isArray(clients)) ? clients.find(cl => cl.name === o.clientName) : null;
+    return c ? c.id : (o.clientName || '');
 }
 
 // 안정적 hash: 객체 키 삽입 순서에 무관하게 동일한 결과 보장
@@ -367,7 +385,9 @@ function escapeHtml(str) {
 // onclick 속성 내 작은따옴표+큰따옴표 이스케이프
 
 function escapeAttr(str) {
-    return String(str||'').replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/"/g,'&quot;');
+    // ★ v195 fix: & 를 먼저 이스케이프한다 — 예전엔 & 를 그대로 두어, 데이터에 '&#39;' 같은 HTML 엔티티가
+    //   들어 있으면 속성 파싱 때 ' 로 복원되어 따옴표/JS 문자열을 빠져나갈 수 있었다(공유 거래처 이름 등).
+    return String(str||'').replace(/&/g,'&amp;').replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/"/g,'&quot;');
 }
 
 // 메모 중요도(1=낮음 2=보통 3=높음) — class 속성에 그대로 꽂아 넣는 값이라
@@ -486,8 +506,9 @@ function invalidateClientsCache() {
 function _buildClientStatsCache() {
     if (_clientStatsCache) return _clientStatsCache;
     const m = {};
-    for (const o of orders) {
-        const key = o.clientId || o.clientName;
+    // ★ v195: 내가 대납한 공유 전표도 내 매출·미수에 포함(대시보드·미수·내역과 같은 기준)
+    for (const o of _myAllOrders()) {
+        const key = _orderClientKey(o);
         if (!m[key]) m[key] = { count:0, total:0, unpaid:0, lastDate:'' };
         m[key].count++;
         // ★ v123 fix: 할인 완납 전표는 실청구액(total-discount)으로 집계 — 원래 raw total을 그대로 더해

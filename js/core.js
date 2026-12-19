@@ -221,6 +221,31 @@ function _anyModalOpen() {
     return _MODAL_IDS.some(id => document.getElementById(id)?.classList.contains('open'));
 }
 
+// ★ v195: 모달 외 팝업(바텀시트류)까지 포함한 '열린 레이어' 여부와 히스토리 상태 헬퍼.
+//   · 퀵페이·일괄완납·납품확정 팝업은 히스토리를 push 하지 않아, 단독으로 열린 상태에서 뒤로가기가
+//     팝업을 닫지 못하고 앱을 벗어났다.
+//   · 팝업을 뒤로가기로 닫았는데 그 아래 모달(예: 명세표)이 남아 있으면, 남은 모달을 위해
+//     히스토리 상태를 다시 push 해야 다음 뒤로가기가 그 모달을 닫는다.
+const _POPUP_IDS = ['quickPayPopup','bulkPayPopup','deliveryConfirmPopup','moreSheetOverlay','memoViewPopup','memoDetailPopup'];
+function _anyOverlayOpen() {
+    return _anyModalOpen() || _POPUP_IDS.some(id => document.getElementById(id)?.classList.contains('open'));
+}
+function _pushModalHistory() {
+    if (!_modalHistoryPushed) {
+        history.pushState({ modalOpen: true }, '');
+        _modalHistoryPushed = true;
+    }
+}
+function _syncModalHistoryFlag() {
+    if (!_anyOverlayOpen()) _modalHistoryPushed = false;
+}
+function _repushIfOverlayOpen() {
+    if (_anyOverlayOpen()) {
+        history.pushState({ modalOpen: true }, '');
+        _modalHistoryPushed = true;
+    }
+}
+
 function openModal(id)  {
     const el = document.getElementById(id);
     el.classList.add('open');
@@ -228,10 +253,7 @@ function openModal(id)  {
     const sheet = el.querySelector('.modal-sheet');
     if (sheet) sheet.scrollTop = 0;
     if (id === 'firebaseModal') { applyWsLockUI(); renderSharedWsList(); }
-    if (!_modalHistoryPushed) {
-        history.pushState({ modalOpen: true }, '');
-        _modalHistoryPushed = true;
-    }
+    _pushModalHistory();
     // 모달 내 금액 필드 콤마 포매터 초기화 (동적 생성 필드 대비)
     el.querySelectorAll('[data-money]').forEach(_initMoneyInput);
 }
@@ -240,7 +262,7 @@ function closeModal(id) {
     document.getElementById(id).classList.remove('open');
     // ★ v192p2: 확인창이 어떤 경로로 닫혀도(오버레이 클릭·뒤로가기·다른 코드의 closeModal) 대기 중인 약속을 취소(false)로 정리
     if (id === 'customConfirmModal' && typeof _cancelCustomConfirmIfPending === 'function') _cancelCustomConfirmIfPending();
-    if (!_anyModalOpen()) _modalHistoryPushed = false;
+    _syncModalHistoryFlag();
 }
 
 // 브라우저/안드로이드 이전(뒤로가기) 버튼 → 최상위 모달 닫기
@@ -251,34 +273,28 @@ window.addEventListener('popstate', () => {
     //   closeModal → _cancelCustomConfirmIfPending 이 대기 중이던 약속을 '취소'로 정리한다.
     if (document.getElementById('customConfirmModal')?.classList.contains('open')) {
         closeModal('customConfirmModal');
-        if (_anyModalOpen()) {
-            history.pushState({ modalOpen: true }, '');
-            _modalHistoryPushed = true;
-        }
+        _repushIfOverlayOpen();
         return;
     }
     // 메모 상세 팝업 (더 안쪽 레이어이므로 먼저 처리)
-    if (document.getElementById('memoDetailPopup')?.classList.contains('open')) { closeMemoDetail(); return; }
+    if (document.getElementById('memoDetailPopup')?.classList.contains('open')) { closeMemoDetail(); _repushIfOverlayOpen(); return; }
     // 메모 작성 팝업 (★ v190p2: 뒤로가기로 닫힐 때 대상 id도 함께 초기화)
-    if (document.getElementById('memoPopup')?.classList.contains('open'))      { closeMemoPopup(); return; }
+    if (document.getElementById('memoPopup')?.classList.contains('open'))      { closeMemoPopup(); _repushIfOverlayOpen(); return; }
     // 메모 모아보기 팝업
-    if (document.getElementById('memoViewPopup')?.classList.contains('open'))   { closeMemoView();   return; }
+    if (document.getElementById('memoViewPopup')?.classList.contains('open'))   { closeMemoView(); _repushIfOverlayOpen();   return; }
     // 더보기 시트
-    if (document.getElementById('moreSheetOverlay')?.classList.contains('open')) { closeMoreSheet(); return; }
+    if (document.getElementById('moreSheetOverlay')?.classList.contains('open')) { closeMoreSheet(); _repushIfOverlayOpen(); return; }
     // 퀵페이 팝업류 전용 처리
-    if (document.getElementById('bulkPayPopup')?.classList.contains('open'))      { closeBulkPayPopup(); return; }
-    if (document.getElementById('deliveryConfirmPopup')?.classList.contains('open')) { closeDeliveryConfirm(); return; }
-    if (document.getElementById('quickPayPopup')?.classList.contains('open'))     { closeQuickPay(); return; }
+    if (document.getElementById('bulkPayPopup')?.classList.contains('open'))      { closeBulkPayPopup(); _repushIfOverlayOpen(); return; }
+    if (document.getElementById('deliveryConfirmPopup')?.classList.contains('open')) { closeDeliveryConfirm(); _repushIfOverlayOpen(); return; }
+    if (document.getElementById('quickPayPopup')?.classList.contains('open'))     { closeQuickPay(); _repushIfOverlayOpen(); return; }
     for (const id of _MODAL_IDS) {
         const el = document.getElementById(id);
         if (el?.classList.contains('open')) {
             // ★ v192p2: 확인창이 뒤로가기로 닫힐 때도 취소(false)로 반드시 resolve → 대기 중이던 납품 확정 등이 멈추지 않는다
             if (id === 'customConfirmModal') closeModal(id);
             else el.classList.remove('open');
-            if (_anyModalOpen()) {
-                history.pushState({ modalOpen: true }, '');
-                _modalHistoryPushed = true;
-            }
+            _repushIfOverlayOpen();
             return;
         }
     }
@@ -343,14 +359,12 @@ function openMoreSheet() {
         item.style.color = tabName === currentTab ? 'var(--accent)' : '';
     });
     if (navigator.vibrate) navigator.vibrate(6);
-    if (!_modalHistoryPushed) {
-        history.pushState({ modalOpen: true }, '');
-        _modalHistoryPushed = true;
-    }
+    _pushModalHistory();
 }
 
 function closeMoreSheet() {
     document.getElementById('moreSheetOverlay').classList.remove('open');
+    _syncModalHistoryFlag();
 }
 
 // showTab 호출 시 바텀 네비 자동 동기화
@@ -361,10 +375,12 @@ showTab = _safeWrap(showTab, function(name) { updateBnavActive(name); });
 function updateNavBadges() {
     // ★ v190p2: 미수금 합계·거래처 수 모두 '거래처별 상쇄 후 음수 제거' 공통 기준(state.js)으로 계산
     let unpaidCount = 0, totalUnpaid = 0, unpaidOrderCount = 0;
-    for (const o of orders) {
-        if (!o.isPaid && !o.delegatedBy) unpaidOrderCount++;
+    // ★ v195: 내역·일보와 같은 기준(_myAllOrders — 내 전표 + 내가 대납한 공유 전표)으로 배지 집계
+    const _mineAll = _myAllOrders();
+    for (const o of _mineAll) {
+        if (!o.isPaid) unpaidOrderCount++;
     }
-    const _uMap = _clientUnpaidMap(orders);
+    const _uMap = _clientUnpaidMap(_mineAll);
     for (const k in _uMap) {
         if (_uMap[k] > 0) { unpaidCount++; totalUnpaid += _uMap[k]; }
     }
