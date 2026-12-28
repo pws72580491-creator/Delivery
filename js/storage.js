@@ -462,8 +462,9 @@ async function _debouncedSyncImpl() {
             _releaseOrderDeltaSnapshot(_deltaSnap);
             _syncGuard = false;
             setSyncStatus('online');
-            // ★ 업로드 중 보류됐던 타기기 변경 처리
-            if (_pendingFbSnap) { const s = _pendingFbSnap; _pendingFbSnap = null; _fbValueHandler(s); }
+            // ★ v199: 업로드 중 도착했던 타기기 변경 — 옛 스냅샷을 재처리하지 않고 서버 최신본을 다시 받아 반영
+            //   (업로드 시작 때 _bumpWsVersion으로 올린 version에 막혀 버려지던 문제)
+            if (_pendingRemoteRefetch) _flushPendingRemoteRefetch();
             // ★ v164: 업로드 중 생긴 변경이 남아 있으면 한 번 더 예약 (그 사이의 debouncedSync 호출은 _syncGuard로 건너뛰었음)
             if (_dirtyOrders.size || _deletedOrders.size) debouncedSync();
         })
@@ -478,8 +479,8 @@ async function _debouncedSyncImpl() {
             _syncGuard = false;
             console.error('동기화 실패:', e);
             setSyncStatus('error');
-            // ★ 업로드 실패해도 보류됐던 타기기 변경 처리
-            if (_pendingFbSnap) { const s = _pendingFbSnap; _pendingFbSnap = null; _fbValueHandler(s); }
+            // ★ v199: 업로드 실패해도 보류됐던 타기기 변경은 서버 최신본 재조회로 처리 (유실 방지)
+            if (_pendingRemoteRefetch) _flushPendingRemoteRefetch();
         });
 }
 
