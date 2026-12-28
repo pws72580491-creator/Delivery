@@ -706,9 +706,12 @@ function openMemoDetail(clientName) {
             // ★ v197: 수금 메모(paidNote)는 결제 기록이라 일반 메모처럼 지우지 않는다.
             //   · 일반 메모가 있으면 🗑️ 버튼은 일반 메모만 삭제(수금 메모는 보존)
             //   · 수금 메모만 있으면 🗑️ 대신 ✏️ 수금 수정 버튼으로 수금 수정 모달에 연결
+            //   ★ v199: 반품/회수 전표(isReturn)는 메모 모아보기에서 ✏️ 수금 수정 버튼을 숨긴다
+            //     (수금 금액·방법을 바꿀 수 없고 수금 메모만 편집하는 전표라 일반 수금 수정 동선과 혼동됨).
+            //     반품 전표의 수금 메모는 내역·상세의 수금 수정에서 그대로 편집할 수 있다.
             const actionBtn = hasNote
                 ? `<button class="memo-delete-btn" onclick="deleteMemoById('${escapeAttr(o.id)}')" title="${hasPaid ? '일반 메모만 삭제 (💳 수금 메모는 보존)' : '메모 삭제'}">🗑️</button>`
-                : `<button class="memo-delete-btn" onclick="openPayEditFromMemo('${escapeAttr(o.id)}')" title="수금 수정에서 변경">✏️</button>`;
+                : o.isReturn ? '' : `<button class="memo-delete-btn" onclick="openPayEditFromMemo('${escapeAttr(o.id)}')" title="수금 수정에서 변경">✏️</button>`;
             return `<div class="memo-detail-item priority-${memoPriorityLevel(o)}" id="mdi-${escapeAttr(o.id)}">
                 <div class="memo-detail-header">
                     <div class="memo-detail-date">📅 ${escapeHtml(o.date)}</div>
@@ -1024,6 +1027,9 @@ async function _flushSync() {
         diagLog('✅ flushSync 성공');
         localStorage.setItem('lastLocalUpdated', nowIso);
         _releaseOrderDeltaSnapshot(_deltaSnap); // ★ v164: 올린 id만 추적에서 제거
+        // ★ v199: flushSync 중 도착했던 타기기 변경 — 서버 최신본을 다시 받아 반영
+        //   (flushSync도 _bumpWsVersion으로 ws_version을 올리므로 guard 없이 두면 낡은 version으로 버려졌음)
+        if (_pendingRemoteRefetch) _flushPendingRemoteRefetch();
         if (_dirtyOrders.size || _deletedOrders.size) debouncedSync(); // 업로드 중 생긴 변경이 남았으면 이어서 처리
     }).catch(e => {
         clearInterval(_flushAbortCheck);
@@ -1032,6 +1038,8 @@ async function _flushSync() {
         // 롤백 — 다음 실행 시 재시도
         _restoreVer();
         _rollbackSyncHashes(updates, ordersChanged);
+        // ★ v199: flushSync 실패해도 보류됐던 타기기 변경은 유실되지 않게 재조회
+        if (_pendingRemoteRefetch) _flushPendingRemoteRefetch();
     });
     } catch (e) {
         // ★ v123 fix: 업로드 시작 전 동기/await 계산 구간에서 예기치 못한 예외 발생 시 가드 해제
@@ -1117,6 +1125,8 @@ document.addEventListener('visibilitychange', () => {
             console.warn('[동기화 워치독] _syncGuard 박제 감지 → 강제 해제');
             diagLog('🚨 워치독: _syncGuard 박제 감지 → 강제 해제', `${Math.round((Date.now()-_syncGuardSetAt)/1000)}초간 멈춰있었음`);
             _syncGuard = false;
+            // ★ v199: 업로드 중이라 보류해 둔 타기기 변경이 있으면 서버 최신본 재조회 예약을 처리
+            if (_pendingRemoteRefetch) _flushPendingRemoteRefetch();
         }
         // ★ v148: 백그라운드 진입 시 명시적으로 끊었으므로, wasHiddenMs로 "재연결이 필요한지"
         // 추측할 필요 없이 매번 재연결을 시도한다 (이미 연결돼 있으면 안전한 no-op).
@@ -1174,6 +1184,8 @@ setInterval(() => {
             _syncGuard = false;
             // 실패한 업로드가 다시 시도되도록 hash를 비우고 재예약
             lastHash.clients = ''; lastHash.orders = ''; lastHash.prices = ''; lastHash.stock = '';
+            // ★ v199: 업로드 중이라 보류해 둔 타기기 변경이 있으면 서버 최신본 재조회 예약을 처리
+            if (_pendingRemoteRefetch) _flushPendingRemoteRefetch();
             if (isConnected) { setSyncStatus('online'); debouncedSync(); } else { setSyncStatus('offline'); }
         }
     } catch (e) { /* 워치독은 절대 예외를 내지 않는다 */ }
