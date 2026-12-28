@@ -1254,6 +1254,21 @@ function _accumulatePaidMethodDetail(o, transfer, cash) {
     return { transfer, cash };
 }
 
+// ★ v197: 수금 메모(결제일 등) 이어 붙이기 — 부분 수금을 여러 번 해도 이전 결제 메모를 덮어쓰지 않고 보존한다.
+//   · prev/next 양쪽 trim. next가 비면 prev 그대로, prev가 없으면 next만.
+//   · 이미 같은 문구(이전 메모를 ' / ' 또는 줄바꿈으로 나눈 단위)가 들어 있으면 중복으로 붙이지 않는다.
+function _appendPaidNote(prev, next) {
+    const p = (prev == null ? '' : String(prev)).trim();
+    const n = (next == null ? '' : String(next)).trim();
+    if (!n) return p || null;
+    if (!p) return n;
+    if (p === n) return p;
+    //   구분자는 앞뒤 공백이 있는 ' / ' 또는 줄바꿈 — 메모 안의 날짜(12/20) 슬래시는 나누지 않는다.
+    const parts = p.split(/\s+\/\s+|\r?\n+/).map(s => s.trim()).filter(Boolean);
+    if (parts.includes(n)) return p;
+    return p + ' / ' + n;
+}
+
 // ★ v192p2: 공유 전표의 updatedAt은 서버 시각(ServerValue.TIMESTAMP)으로 통일한다.
 //   (기기 시계가 서버와 달라도 대기 큐의 serverTimeOffset 보정 비교가 일관되게 동작하도록)
 //   ServerValue를 쓸 수 없는 환경에서만 기존처럼 ISO 문자열(now)을 대신 쓴다.
@@ -1566,7 +1581,7 @@ async function confirmPartialPayDiscount() {
             updatedAt:  now,
         };
         if (discountAmt > 0) patch.discount = (o.discount || 0) + discountAmt;
-        if (note) patch.paidNote = note;
+        if (note) patch.paidNote = _appendPaidNote(o.paidNote, note); // ★ v197: 이전 수금 메모 보존
         patch.crmControlled = null; // 납품앱 직접 결제 → CRM 우선권 해제 (공유 전표 Firebase에도 반영)
         Object.assign(o, patch);
         // ★ v177: 예전엔 여기서 delete o.crmControlled(→undefined)로 지워, '명시적 null이면 서버값으로 되돌리지 않는' 보호(v132)가
@@ -1627,7 +1642,7 @@ async function confirmPartialPay() {
             const applyTransfer = Math.round(transferAmt * ratio);
             const applyCash     = apply - applyTransfer;
             const patch = { paidMethodDetail: _accumulatePaidMethodDetail(o, applyTransfer, applyCash), paidAt: now, paidMethod: 'mixed', crmControlled: null }; // ★ v177: 납품앱 직접 결제 → CRM 우선권 해제
-            if (note) patch.paidNote = note;
+            if (note) patch.paidNote = _appendPaidNote(o.paidNote, note); // ★ v197: 이전 수금 메모 보존
             return patch;
         });
         _flushSharedPayUpdates(_res.fbUpdates, '[공유부분수금]', _res.applied);
@@ -1678,7 +1693,7 @@ async function confirmPartialPay() {
             const isCash = !method || method === 'cash';
             patch.paidMethodDetail = _accumulatePaidMethodDetail(o, isCash ? 0 : apply, isCash ? apply : 0);
         }
-        if (note) patch.paidNote = note;
+        if (note) patch.paidNote = _appendPaidNote(o.paidNote, note); // ★ v197: 이전 수금 메모 보존
         return patch;
     });
 
@@ -1772,11 +1787,11 @@ function confirmPayEdit() {
     } else if (amount >= o.total) {
         patch = { paidAmount: o.total, isPaid: true, paidAt: new Date().toISOString(),
                   paidMethod: method, crmControlled: null, discount: null };
-        if (note) patch.paidNote = note;
+        patch.paidNote = note || null; // ★ v197: 수금 수정 모달은 프리필된 메모를 직접 편집하는 곳 — 비우면 지운다
         toastMsg = '💚 완납으로 수정됨 · ' + _methodLabel(method);
     } else {
         patch = { paidAmount: amount, isPaid: false, paidAt: new Date().toISOString(), paidMethod: method, discount: null };
-        if (note) patch.paidNote = note;
+        patch.paidNote = note || null; // ★ v197: 수금 수정 모달은 프리필된 메모를 직접 편집하는 곳 — 비우면 지운다
         toastMsg = _methodLabel(method) + ' ' + fmt(amount) + '원으로 수정됨';
     }
     Object.assign(o, patch);

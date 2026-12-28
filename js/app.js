@@ -614,22 +614,31 @@ function _getMemoViewRange() {
     }
 }
 
+// ★ v197: 메모 모아보기 헬퍼 — 일반 메모(note)와 수금 메모(paidNote)를 함께 모으되 구분한다.
+function _hasMemoNote(o) { return !!(o && o.note && String(o.note).trim()); }
+function _hasPaidNote(o) { return !!(o && o.paidNote && String(o.paidNote).trim()); }
+function _inMemoRange(o, range) {
+    if (range.dates) return range.dates.includes(o.date);
+    return o.date >= range.start && o.date <= range.end;
+}
+
 async function deleteAllMemoInView() {
     const range = _getMemoViewRange();
-    const targets = (orders || []).filter(o => {
-        if (!o.note || !o.note.trim()) return false;
-        if (range.dates) return range.dates.includes(o.date);
-        return o.date >= range.start && o.date <= range.end;
-    });
+    // ★ v197: 일괄 삭제는 일반 메모(note)만 대상 — 수금 메모(paidNote)는 결제 기록이므로 절대 지우지 않는다.
+    const targets = (orders || []).filter(o => _hasMemoNote(o) && _inMemoRange(o, range));
     if (!targets.length) return toast('삭제할 메모가 없습니다', 'var(--text3)');
     const clientNames = [...new Set(targets.map(o => o.clientName))].join(', ');
-    if (!await customConfirm(`📋 현재 기간의 메모 ${targets.length}건을 모두 삭제할까요?\n\n대상: ${clientNames}`)) return;
+    const paidProtected = (orders || []).filter(o => _hasPaidNote(o) && _inMemoRange(o, range)).length;
+    const protectMsg = paidProtected
+        ? `\n\n💳 수금 메모 ${paidProtected}건은 결제 기록이므로 삭제되지 않고 그대로 보존됩니다.`
+        : '';
+    if (!await customConfirm(`📋 현재 기간의 일반 메모 ${targets.length}건을 모두 삭제할까요?\n\n대상: ${clientNames}${protectMsg}`)) return;
     const now = new Date().toISOString();
     targets.forEach(o => { o.note = ''; o.notePriority = 2; o.updatedAt = now; _markDirtyOrder(o.id); }); // ★ v191: dirty 표시 누락 — 일괄삭제한 메모가 서버에서 되살아나던 문제
     _saveAndFlush();
     renderMemoView();
     renderOrders();
-    toast(`🗑️ 메모 ${targets.length}건 삭제됨`, 'var(--text3)');
+    toast(`🗑️ 일반 메모 ${targets.length}건 삭제됨${paidProtected ? ` · 💳 수금 메모 ${paidProtected}건 보존` : ''}`, 'var(--text3)');
 }
 
 function renderMemoView() {
@@ -637,11 +646,8 @@ function renderMemoView() {
     document.getElementById('memoViewPeriodLabel').textContent = range.label;
 
     // cycle 모드: 두 날짜 / 그 외: start~end 범위
-    const filtered = (orders || []).filter(o => {
-        if (!o.note || !o.note.trim()) return false;
-        if (range.dates) return range.dates.includes(o.date);
-        return o.date >= range.start && o.date <= range.end;
-    });
+    // ★ v197: 일반 메모뿐 아니라 수금 메모(paidNote)가 있는 전표도 포함
+    const filtered = (orders || []).filter(o => (_hasMemoNote(o) || _hasPaidNote(o)) && _inMemoRange(o, range));
 
     const groups = {};
     filtered.forEach(o => {
@@ -659,7 +665,14 @@ function renderMemoView() {
         .sort((a, b) => a[0].localeCompare(b[0], 'ko'))
         .map(([name, ords]) => {
             const cnt     = ords.length;
-            const preview = ords[0].note.length > 24 ? ords[0].note.slice(0, 24) + '…' : ords[0].note;
+            // ★ v197: 미리보기에 일반 메모와 💳 수금 메모를 구분해서 표시
+            const noteSrc = ords.find(_hasMemoNote);
+            const paidSrc = ords.find(_hasPaidNote);
+            const pvParts = [];
+            if (noteSrc) pvParts.push(String(noteSrc.note).trim());
+            if (paidSrc) pvParts.push('💳 ' + String(paidSrc.paidNote).trim());
+            const previewFull = pvParts.join(' · ');
+            const preview = previewFull.length > 24 ? previewFull.slice(0, 24) + '…' : previewFull;
             const safeNameHtml = escapeHtml(name);
             const safeNameAttr = escapeAttr(name);
             return `<div class="memo-view-client-card priority-${memoPriorityLevel(ords[0])}" onclick="openMemoDetail('${safeNameAttr}')">
@@ -675,9 +688,9 @@ function openMemoDetail(clientName) {
 
     const ords = (orders || [])
         .filter(o => {
-            if (o.clientName !== clientName || !o.note || !o.note.trim()) return false;
-            if (range.dates) return range.dates.includes(o.date);
-            return o.date >= range.start && o.date <= range.end;
+            // ★ v197: 일반 메모가 없어도 수금 메모(paidNote)가 있으면 표시
+            if (o.clientName !== clientName || !(_hasMemoNote(o) || _hasPaidNote(o))) return false;
+            return _inMemoRange(o, range);
         })
         .sort((a, b) => (b.date||"").localeCompare(a.date||""));
 
@@ -688,12 +701,21 @@ function openMemoDetail(clientName) {
         ? ords.map(o => {
             const paidBadge = o.isPaid ? '✅ 완납' : '🔴 미수';
             const amount    = o.total ? `${o.total.toLocaleString()}원 · ${paidBadge}` : '';
-            return `<div class="memo-detail-item priority-${memoPriorityLevel(o)}" id="mdi-${o.id}">
+            const hasNote   = _hasMemoNote(o);
+            const hasPaid   = _hasPaidNote(o);
+            // ★ v197: 수금 메모(paidNote)는 결제 기록이라 일반 메모처럼 지우지 않는다.
+            //   · 일반 메모가 있으면 🗑️ 버튼은 일반 메모만 삭제(수금 메모는 보존)
+            //   · 수금 메모만 있으면 🗑️ 대신 ✏️ 수금 수정 버튼으로 수금 수정 모달에 연결
+            const actionBtn = hasNote
+                ? `<button class="memo-delete-btn" onclick="deleteMemoById('${escapeAttr(o.id)}')" title="${hasPaid ? '일반 메모만 삭제 (💳 수금 메모는 보존)' : '메모 삭제'}">🗑️</button>`
+                : `<button class="memo-delete-btn" onclick="openPayEditFromMemo('${escapeAttr(o.id)}')" title="수금 수정에서 변경">✏️</button>`;
+            return `<div class="memo-detail-item priority-${memoPriorityLevel(o)}" id="mdi-${escapeAttr(o.id)}">
                 <div class="memo-detail-header">
-                    <div class="memo-detail-date">📅 ${o.date}</div>
-                    <button class="memo-delete-btn" onclick="deleteMemoById('${o.id}')" title="메모 삭제">🗑️</button>
+                    <div class="memo-detail-date">📅 ${escapeHtml(o.date)}</div>
+                    ${actionBtn}
                 </div>
-                <div class="memo-detail-text">${escapeHtml(o.note)}</div>
+                ${hasNote ? `<div class="memo-detail-text">${escapeHtml(o.note)}</div>` : ''}
+                ${hasPaid ? `<div class="memo-detail-paidnote"><strong>💳 수금 메모</strong> ${escapeHtml(o.paidNote)}</div>` : ''}
                 ${amount ? `<div class="memo-detail-amount">${amount}</div>` : ''}
             </div>`;
         }).join('')
@@ -701,6 +723,16 @@ function openMemoDetail(clientName) {
 
     document.getElementById('memoDetailPopup').classList.add('open');
     if (typeof _pushModalHistory === 'function') _pushModalHistory();
+}
+
+// ★ v197: 메모 모아보기의 수금 메모에서 수금 수정 모달로 이동
+function openPayEditFromMemo(orderId) {
+    const o = (orders || []).find(x => x.id === orderId)
+        || (typeof _findOrderAnywhere === 'function' ? (_findOrderAnywhere(orderId) || {}).order : null);
+    if (!o) return;
+    closeMemoDetail();
+    closeMemoView();
+    if (typeof openPayEdit === 'function') openPayEdit(orderId, o.clientName || '', String(o.date || '').slice(0, 7));
 }
 
 async function deletePrevMemo(orderId) {
@@ -719,14 +751,24 @@ async function deletePrevMemo(orderId) {
 async function deleteMemoById(orderId) {
     const o = orders.find(x => x.id === orderId);
     if (!o) return;
-    if (!await customConfirm(`📅 ${o.date} 메모를 삭제할까요?\n\n"${o.note}"`)) return;
+    // ★ v197: 수금 메모만 있는 전표 — 지울 일반 메모가 없다. 결제 기록은 수금 수정에서만 변경한다.
+    if (!_hasMemoNote(o)) return toast('💳 수금 메모는 결제 기록이라 여기서 지워지지 않습니다 — ✏️ 수금 수정에서 변경하세요', 'var(--text3)', 3500);
+    const keepPaid = _hasPaidNote(o);
+    if (!await customConfirm(`📅 ${o.date} 메모를 삭제할까요?\n\n"${o.note}"${keepPaid ? '\n\n(💳 수금 메모는 그대로 보존됩니다)' : ''}`)) return;
 
     o.note = '';
     o.notePriority = 2;
     o.updatedAt = new Date().toISOString();
     _markDirtyOrder(o.id);
     _saveAndFlush();
-    toast('🗑️ 메모 삭제됨', 'var(--text3)');
+    toast(keepPaid ? '🗑️ 일반 메모 삭제됨 · 💳 수금 메모 보존' : '🗑️ 메모 삭제됨', 'var(--text3)');
+
+    // ★ v197: 수금 메모가 남아 있으면 이 항목은 사라지지 않으므로 상세 목록을 다시 그린다
+    if (keepPaid) {
+        if (_memoDetailClient) openMemoDetail(_memoDetailClient);
+        renderOrders();
+        return;
+    }
 
     // 현재 항목 제거 (애니메이션)
     const el = document.getElementById(`mdi-${orderId}`);

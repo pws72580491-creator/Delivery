@@ -160,7 +160,8 @@ function renderOrders() {
         ..._sharedOrdersCache,
     ];
     const filtered = allOrders.filter(o => {
-        const mSearch = matchSearch(o.clientName||'',q) || (o.items||[]).some(i=>matchSearch(i.name,q));
+        // ★ v197: 수금 메모(paidNote)도 검색 대상에 포함 (예: "12/31" 로 결제 예정일 검색)
+        const mSearch = matchSearch(o.clientName||'',q) || (o.items||[]).some(i=>matchSearch(i.name,q)) || matchSearch(o.paidNote||'',q);
         const mDate   = (!start||o.date>=start) && (!end||o.date<=end);
         const mPay    = histPayFilter==='all'?true:histPayFilter==='return'?!!o.isReturn:histPayFilter==='unpaid'?!o.isPaid:o.isPaid;   // ★ v190: '↩ 반품만'
         return mSearch && mDate && mPay ;
@@ -218,7 +219,7 @@ function renderOrders() {
         const paidDate = kstDateOfIso(o.paidAt) || o.paidAt.slice(0,10); // ★ v178: paidAt은 UTC 시각 — 한국 시간 새벽(0~9시) 수금이 전날로 잡히던 문제
         const paidInRange = (!start||paidDate>=start) && (!end||paidDate<=end);
         if (!paidInRange) return;
-        if (!(matchSearch(o.clientName||'',q) || (o.items||[]).some(i=>matchSearch(i.name,q)))) return;
+        if (!(matchSearch(o.clientName||'',q) || (o.items||[]).some(i=>matchSearch(i.name,q)) || matchSearch(o.paidNote||'',q))) return; // ★ v197: 수금 메모 검색 포함
         if (o.paidMethod === 'mixed' && o.paidMethodDetail) {
             recovCash    += (o.paidMethodDetail.cash     || 0);
             recovNonCash += (o.paidMethodDetail.transfer || 0);
@@ -321,6 +322,11 @@ function renderOrders() {
                 </div>`;
             }
         }
+        // ★ v197: 수금 메모(결제일 등) — 일반 메모(주황)와 구분되는 파란 블록. 탭하면 상세 팝업(수금 수정 연결)으로.
+        const paidNoteTxt = (o.paidNote == null ? '' : String(o.paidNote)).trim();
+        const paidNoteHtml = paidNoteTxt
+            ? `<div class="order-paid-note" onclick="showOrderDetail('${oId}')" title="탭하여 상세 보기 · 수금 수정"><span class="order-paid-note-label">💳 수금 메모</span> ${highlight(paidNoteTxt, q)}</div>`
+            : '';
         return `<div class="${cardClass}">
             <div class="order-top">
                 <div style="display:flex;flex-direction:column;gap:4px;">
@@ -333,6 +339,7 @@ function renderOrders() {
             <div class="order-items">${(o.items||[]).map(i=>`${highlight(i.name,q)} ${escapeHtml(Math.abs(i.qty))}개 × ${fmt(i.price)}원`).join('<br>')}</div>
             ${_retInfoHTML(o)}
             ${memoBodyHtml}
+            ${paidNoteHtml}
             <div class="order-bottom"><div class="order-total">${fmt(o.total)}원</div>${monthTotalHtml}</div>
             <div class="order-actions">
                 <button class="btn btn-ghost btn-sm" onclick="showOrderDetail('${oId}')">🔍<span class="btn-label">상세</span></button>
@@ -1385,6 +1392,17 @@ function showOrderDetail(id) {
         ? `<span style="font-size:10px;background:#e0e7ff;color:#4f46e5;border-radius:4px;padding:2px 6px;margin-left:6px;font-weight:700;">📦 ${escapeHtml(o._sharedWsId)}</span>` : '';
     const returnBadgeDetail = o.isReturn
         ? `<span class="return-badge" style="margin-left:6px;">↩ 반품/회수</span>` : '';
+    // ★ v197: 수금 메모(결제일 등)·수금 정보 표시 및 수금 수정 연결
+    const paidNoteTxtDetail = (o.paidNote == null ? '' : String(o.paidNote)).trim();
+    const payMetaDetail = [];
+    if ((o.paidAmount || 0) > 0) payMetaDetail.push(fmt(o.paidAmount) + '원');
+    if (o.paidAt) payMetaDetail.push((typeof kstDateOfIso === 'function' ? kstDateOfIso(o.paidAt) : '') || String(o.paidAt).slice(0,10));
+    if (o.paidMethod) payMetaDetail.push(_methodLabel(o.paidMethod));
+    const payDetailHtml = (paidNoteTxtDetail || payMetaDetail.length)
+        ? `<div class="order-paid-note detail">${payMetaDetail.length ? `<div style="color:var(--text2);"><strong>💳 수금:</strong> ${escapeHtml(payMetaDetail.join(' · '))}</div>` : ''}${paidNoteTxtDetail ? `<div><strong>💳 수금 메모:</strong> ${escapeHtml(paidNoteTxtDetail)}</div>` : ''}</div>` : '';
+    // 수금 기록이 있는 전표(완납·부분·할인완납)는 상세에서 바로 수금 수정으로 이동 (공유 전표도 openPayEdit가 처리)
+    const payEditBtnDetail = (!o.isReturn && (o.isPaid || (o.paidAmount || 0) > 0 || paidNoteTxtDetail))
+        ? `<button class="btn btn-ghost btn-sm" onclick="closeModal('detailModal');openPayEdit('${escapeAttr(o.id)}','${escapeAttr(o.clientName||'')}','${escapeAttr(String(o.date||'').slice(0,7))}')">✏️ 수금 수정</button>` : '';
     document.getElementById('detailContent').innerHTML = `
         <div style="margin-bottom:14px;">
             <div style="font-size:18px;font-weight:700;margin-bottom:4px;">${escapeHtml(o.clientName||'(없음)')}${sharedBadgeDetail}${returnBadgeDetail}</div>
@@ -1406,9 +1424,11 @@ function showOrderDetail(id) {
         </table>
         </div>
         ${o.note?`<div class="order-memo-body priority-${memoPriorityLevel(o)}" style="margin-top:12px;" onclick="closeModal('detailModal');openMemoPopup('${escapeAttr(o.id)}')"><strong>메모:</strong> ${escapeHtml(o.note)}</div>`:''}
-        <div style="display:flex;gap:8px;margin-top:16px;justify-content:flex-end;">
+        ${payDetailHtml}
+        <div style="display:flex;gap:8px;margin-top:16px;justify-content:flex-end;flex-wrap:wrap;">
             <button class="btn btn-ghost btn-sm" onclick="closeModal('detailModal');openOrderEdit('${escapeAttr(o.id)}')">✏️ 수정</button>
             <button class="btn btn-ghost btn-sm" onclick="closeModal('detailModal');openMemoPopup('${escapeAttr(o.id)}')">📝 메모</button>
+            ${payEditBtnDetail}
             ${o.isReturn ? '' : (o.isPaid ? `<button class="btn btn-ghost btn-sm" onclick="closeModal('detailModal');togglePaid('${escapeAttr(o.id)}')">↩️ 미수 복귀</button>` : `<button class="btn btn-accent btn-sm" onclick="closeModal('detailModal');openQuickPay('${escapeAttr(o.id)}')">💳 수금</button>`)}
         </div>`;
     openModal('detailModal');
