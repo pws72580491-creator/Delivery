@@ -1254,6 +1254,41 @@ function _accumulatePaidMethodDetail(o, transfer, cash) {
     return { transfer, cash };
 }
 
+// ★ v198: 잔액 처리(퀵페이·할인 완납·일괄 완납) 공용 — 이전에 다른 방법(또는 혼합)으로 받은 금액이 있으면
+//   'mixed'로 전환하고 실수령 잔액(addAmt)을 이번 방법의 칸에만 누적한다.
+//   · 이전 수금 기록(o.paidAmount > 0 && o.paidMethod)이 없거나 같은 방법이면 단일 방법 유지(상세는 정리)
+//   · 현금 외 방법(other 포함)은 비현금=이체 칸에 얹는다(confirmPartialPay 단일 분기와 같은 규칙)
+function _resolvePaidMethodPatch(o, method, addAmt) {
+    const prevMethod = o.paidMethod;
+    const prevPaid = o.paidAmount || 0;
+    const willBeMixed = prevPaid > 0 && !!prevMethod && (prevMethod === 'mixed' || prevMethod !== method);
+    if (!willBeMixed) {
+        return { paidMethod: method, paidMethodDetail: o.paidMethodDetail ? null : undefined };
+    }
+    const isCash = !method || method === 'cash';
+    return {
+        paidMethod: 'mixed',
+        paidMethodDetail: _accumulatePaidMethodDetail(o, isCash ? 0 : addAmt, isCash ? addAmt : 0),
+    };
+}
+
+// ★ v198: 수금 수정 모달(openPayEdit)의 초기 수금액 — 할인완납 전표는 실제 수령액(paidAmount)으로 프리필한다.
+//   (예전 v151은 total로 프리필했는데, 그러면 금액을 안 바꾼 메모 수정만 해도 할인(discount)이 지워졌다)
+function _payEditPrefillAmount(o) {
+    if (o.isPaid) return (o.discount || 0) > 0 ? (o.paidAmount || 0) : o.total;
+    return o.paidAmount || 0;
+}
+
+// ★ v198: 혼합결제 전표의 금액을 명시적으로 바꿀 때 이체/현금 구성을 새 금액 비율로 맞춘다.
+function _scalePaidMethodDetail(detail, newTotal) {
+    if (!detail) return null;
+    const t = detail.transfer || 0, c = detail.cash || 0;
+    const old = t + c;
+    if (old <= 0 || newTotal <= 0) return null;
+    const nt = Math.round(newTotal * t / old);
+    return { transfer: nt, cash: newTotal - nt };
+}
+
 // ★ v197: 수금 메모(결제일 등) 이어 붙이기 — 부분 수금을 여러 번 해도 이전 결제 메모를 덮어쓰지 않고 보존한다.
 //   · prev/next 양쪽 trim. next가 비면 prev 그대로, prev가 없으면 next만.
 //   · 이미 같은 문구(이전 메모를 ' / ' 또는 줄바꿈으로 나눈 단위)가 들어 있으면 중복으로 붙이지 않는다.
@@ -1573,13 +1608,16 @@ async function confirmPartialPayDiscount() {
         const apply = due < 0 ? due : Math.min(due, remain);
         remain -= apply;
         const discountAmt = due < 0 ? 0 : due - apply; // 이 전표에 적용된 할인액
+        // ★ v198: 이전에 다른 방법(또는 혼합)으로 받은 금액이 있으면 mixed + paidMethodDetail 누적 (실수령 apply 만큼만)
+        const _mp = _resolvePaidMethodPatch(o, method, apply);
         const patch = {
             isPaid:     true,
             paidAmount: (o.paidAmount || 0) + apply, // 실수령액만 저장
             paidAt:     now,
-            paidMethod: method,
+            paidMethod: _mp.paidMethod,
             updatedAt:  now,
         };
+        if (_mp.paidMethodDetail !== undefined) patch.paidMethodDetail = _mp.paidMethodDetail;
         if (discountAmt > 0) patch.discount = (o.discount || 0) + discountAmt;
         if (note) patch.paidNote = _appendPaidNote(o.paidNote, note); // ★ v197: 이전 수금 메모 보존
         patch.crmControlled = null; // 납품앱 직접 결제 → CRM 우선권 해제 (공유 전표 Firebase에도 반영)
@@ -1682,17 +1720,12 @@ async function confirmPartialPay() {
 
     // ★ v190: 혼합과 같은 배분 루프(_distributePayment)를 공유 — 방법만 다르게 patch
     const _res = _distributePayment(list, amount, (o, apply, due, now) => {
-        // ★ v190p2: 이미 다른 방법(또는 혼합)으로 받은 금액이 있으면 'mixed'로 바뀌므로
+        // ★ v190p2 / v198: 이미 다른 방법(또는 혼합)으로 받은 금액이 있으면 'mixed'로 바뀌므로
         //   현금/이체 구분 합계(paidMethodDetail)도 함께 누적해야 내역 탭 "수금액"의 💵/🏦 합계가 어긋나지 않는다.
-        const prevMethod = o.paidMethod;
-        const willBeMixed = prevMethod === 'mixed' || !!(prevMethod && prevMethod !== method);
-        const resolvedMethod = willBeMixed ? 'mixed' : method;
-        const patch = { paidAt: now, paidMethod: resolvedMethod, crmControlled: null }; // ★ v177: 완납 때도 CRM 우선권 해제(예전엔 부분 입금일 때만)
-        if (willBeMixed) {
-            // 이번 입금은 단일 방법이므로 해당 구분에만 얹는다 (현금 외 방법은 비현금=이체 칸)
-            const isCash = !method || method === 'cash';
-            patch.paidMethodDetail = _accumulatePaidMethodDetail(o, isCash ? 0 : apply, isCash ? apply : 0);
-        }
+        //   (공용 헬퍼 _resolvePaidMethodPatch 사용 — 이전 기록 없거나 같은 방법이면 단일 방법 유지)
+        const _mp = _resolvePaidMethodPatch(o, method, apply);
+        const patch = { paidAt: now, paidMethod: _mp.paidMethod, crmControlled: null }; // ★ v177: 완납 때도 CRM 우선권 해제(예전엔 부분 입금일 때만)
+        if (_mp.paidMethodDetail !== undefined) patch.paidMethodDetail = _mp.paidMethodDetail;
         if (note) patch.paidNote = _appendPaidNote(o.paidNote, note); // ★ v197: 이전 수금 메모 보존
         return patch;
     });
@@ -1718,11 +1751,15 @@ async function confirmPartialPay() {
 }
 
 // ─── 수금 수정 ───
+// ★ v198: confirmPayEditCancel(🗑 수금취소)로 명시적 취소한 경우 표시 — 금액 0이 프리필과 같아도 취소로 처리
+let _payEditForceCancel = false;
 
 function openPayEdit(orderId, clientName, month) {
     const foundPe = _findOrderAnywhere(String(orderId));
     if (!foundPe) return toast('❗ 전표를 찾을 수 없습니다');
     const o = foundPe.order;
+    const isReturnOrder = !!(o.isReturn || Number(o.total) < 0);
+    _payEditForceCancel = false;
 
     document.getElementById('peOrderId').value    = orderId;
     document.getElementById('peClientName').value = clientName;
@@ -1734,8 +1771,44 @@ function openPayEdit(orderId, clientName, month) {
     // ★ v151 fix: 할인완납된 전표(paidAmount < total)를 열면 paidAmount로 프리필되어,
     // 금액을 안 건드리고 그대로 저장 시 amount < total → 아래 부분결제 분기로 빠져 완납이
     // 미수로 되돌아가는 문제가 있었음. 이미 완납(isPaid)인 전표는 total로 프리필한다.
-    _setMoneyVal('peAmount', o.isPaid ? o.total : (o.paidAmount || 0));
+    // ★ v198: 단, 할인완납 전표는 실제 수령액(paidAmount)으로 프리필하고 안내 배지·문구를 보여 준다.
+    //   (금액을 바꾸지 않은 채 저장하면 discount·paidAmount·paidAt 을 그대로 유지 — confirmPayEdit 참조)
+    _setMoneyVal('peAmount', _payEditPrefillAmount(o));
     document.getElementById('peNote').value   = o.paidNote || '';
+
+    // ★ v198: 할인완납·혼합결제·반품 전표 안내 문구 (실수령/할인/혼합 구성 배지)
+    const isDiscPaid  = !!(o.isPaid && (o.discount || 0) > 0);
+    const isMixedPaid = o.paidMethod === 'mixed';
+    const infoEl = document.getElementById('pePayInfo');
+    if (infoEl) {
+        const lines = [];
+        if (isReturnOrder) {
+            lines.push('↩ 반품/회수 전표는 수금 금액·방법을 바꿀 수 없고 <strong>수금 메모만</strong> 수정할 수 있습니다.');
+        } else {
+            if (isDiscPaid) {
+                lines.push(`✂️ 할인완납 전표 — 실수령 <strong>${fmt(o.paidAmount || 0)}원</strong> · 할인 <strong>${fmt(o.discount || 0)}원</strong>`);
+                lines.push('금액을 바꾸지 않으면 할인·실수령액·수금일이 그대로 유지됩니다.');
+            }
+            if (isMixedPaid) {
+                const d = o.paidMethodDetail;
+                const mixedTxt = d ? ` (🏦 이체 ${fmt(d.transfer || 0)}원 + 💵 현금 ${fmt(d.cash || 0)}원)` : '';
+                lines.push(`💳 혼합결제 전표${mixedTxt} — 방법을 바꾸지 않으면 이 구성이 그대로 유지됩니다.`);
+            }
+        }
+        if (lines.length) {
+            infoEl.innerHTML = lines.map(l => `<div>${l}</div>`).join('');
+            infoEl.style.display = 'block';
+        } else {
+            infoEl.innerHTML = '';
+            infoEl.style.display = 'none';
+        }
+    }
+
+    // 반품 전표: 금액 입력·빠른 버튼·수금취소 숨김/비활성 (수금 메모만 편집)
+    const amtEl = document.getElementById('peAmount');
+    if (amtEl) amtEl.disabled = isReturnOrder;
+    const cancelBtn = document.getElementById('peCancelBtn');
+    if (cancelBtn) cancelBtn.style.display = isReturnOrder ? 'none' : '';
 
     // 빠른 버튼: 0원(취소), 절반, 전액
     const seen = new Set();
@@ -1749,15 +1822,32 @@ function openPayEdit(orderId, clientName, month) {
     [500000, 300000, 200000, 100000, 50000].forEach(v => { if (v < o.total) addBtn(fmt(v) + '원', v); });
     addBtn('수금 취소 (0원)', 0);
 
-    document.getElementById('peQuickBtns').innerHTML = btns.slice(0, 5).map(b =>
+    const quickEl = document.getElementById('peQuickBtns');
+    quickEl.innerHTML = isReturnOrder ? '' : btns.slice(0, 5).map(b =>
         `<button type="button" class="chip" style="font-size:11px;padding:5px 10px;"
          onclick="_setMoneyVal('peAmount',${b.val});">${b.label}</button>`
     ).join('');
+    quickEl.style.display = isReturnOrder ? 'none' : '';
+
+    // ★ v198: 혼합결제 전표면 '💳 혼합' 버튼을 보여 주고 활성화한다 — 방법을 안 바꾸면 mixed·paidMethodDetail 유지,
+    //   단일 방법을 누르면 명시적 변경으로 paidMethodDetail 을 정리한다.
+    const mixedBtn = document.getElementById('peMixedBtn');
+    if (mixedBtn) {
+        if (isMixedPaid && !isReturnOrder) {
+            const d = o.paidMethodDetail;
+            mixedBtn.style.display = '';
+            mixedBtn.textContent = '💳 혼합';
+            mixedBtn.title = d ? `이체 ${fmt(d.transfer || 0)}원 + 현금 ${fmt(d.cash || 0)}원` : '혼합결제';
+        } else {
+            mixedBtn.style.display = 'none';
+        }
+    }
+    document.querySelectorAll('#peMethodGroup .pay-method-btn').forEach(b => { b.disabled = isReturnOrder; });
 
     // statementModal 위에 표시
-    _setPayMethod('pe', o.paidMethod || 'cash');
+    _setPayMethod('pe', isReturnOrder ? 'cash' : (isMixedPaid ? 'mixed' : (o.paidMethod || 'cash')));
     openModal('payEditModal');
-    setTimeout(() => document.getElementById('peAmount').focus(), 80);
+    if (!isReturnOrder) setTimeout(() => document.getElementById('peAmount').focus(), 80);
 }
 
 function confirmPayEdit() {
@@ -1766,68 +1856,116 @@ function confirmPayEdit() {
     const month      = document.getElementById('peMonth').value;
     const amount     = _moneyVal('peAmount');
     const note       = document.getElementById('peNote').value.trim();
-    const method     = _getPayMethod('pe');
-
+    const methodRaw  = _getPayMethod('pe');
+    const _forceCancel = _payEditForceCancel;
+    _payEditForceCancel = false;
 
     const foundPeConfirm = _findOrderAnywhere(String(orderId));
     if (!foundPeConfirm) return toast('❗ 전표를 찾을 수 없습니다');
     const o = foundPeConfirm.order;
 
+    // ★ v198: 명세표는 열려 있을 때만 갱신 — 내역 화면에서 수금 수정 저장 시 거래명세표 창이 갑자기 열리던 문제 수정
+    //   (togglePaid 의 _refreshStatement 와 동일 패턴)
+    const _refreshPeStatement = () => {
+        if (document.getElementById('statementModal')?.classList.contains('open')) {
+            showClientStatement(clientName, month);
+        }
+    };
+    const _applyPayEditPatch = (patch, toastMsg, isCancel) => {
+        Object.assign(o, patch);
+        toast(toastMsg, isCancel ? undefined : 'var(--green)');
+        // ★ v113 fix: isShared 여부와 무관하게 payEditModal 먼저 닫기 (공유 전표도 모달 즉시 닫혀야 UI 갱신됨)
+        closeModal('payEditModal');
+        if (foundPeConfirm.isShared) {
+            _patchSharedOrder(foundPeConfirm.sharedWsId, orderId, patch)
+                .then(ok => {
+                    if (ok) {
+                        _safeRefresh(_refreshPeStatement, renderOrders, renderDashboard, updateInfoCounts, updateNavBadges,
+                            _refreshUnpaidIfActive, _refreshSettlementIfActive);
+                        // 공유 전표도 CRM 역방향 패치
+                        _afterDlPayPatch(o.id, o);
+                    }
+                });
+        } else {
+            _markDirtyOrder(orderId);
+            _saveAndFlush();
+            _safeRefresh(_refreshPeStatement, renderOrders, renderDashboard, updateInfoCounts, updateNavBadges,
+                () => _afterDlPayPatch(o.id, o),
+                _refreshUnpaidIfActive, _refreshSettlementIfActive);
+        }
+    };
+
+    // ★ v198: 반품/회수 전표(o.isReturn || total < 0) 보호 — 금액 0(프리필 빈값)으로 저장해도 수금 취소로 오작동하지 않는다.
+    //   반품 전표는 수금 금액·방법을 바꿀 수 없고 수금 메모만 반영한다.
+    if (o.isReturn || Number(o.total) < 0) {
+        const newNote = note || null;
+        if ((o.paidNote || null) === newNote) {
+            closeModal('payEditModal');
+            toast('↩ 반품/회수 전표는 수금 금액을 바꿀 수 없습니다 — 수금 메모만 수정할 수 있습니다', 'var(--orange)', 3500);
+            return;
+        }
+        _applyPayEditPatch({ paidNote: newNote }, '💳 반품 전표 수금 메모가 수정되었습니다');
+        return;
+    }
+
     if (amount < 0) return toast('❗ 0 이상의 금액을 입력하세요');
 
-    // ★ v151 fix: 세 분기 모두 discount:null 포함 — 할인완납(o.discount>0) 전표를 수금수정
-    // 하면 discount가 안 지워져 대시보드·정산·CRM 매출집계(_effectiveTotal 패턴, 9곳 이상)가
-    // 정정된 금액이 아닌 예전 할인만큼 축소 집계되는 문제가 있었음. 수금수정은 금액을 명시적
-    // 으로 재지정하는 동작이므로 이전 할인 컨텍스트는 항상 초기화한다.
-    let patch, toastMsg;
-    if (amount === 0) {
+    const prefill = _payEditPrefillAmount(o);
+    const amountUnchanged = amount === prefill;
+    const origMethod = o.paidMethod || 'cash';
+    const method = methodRaw === 'mixed' ? 'mixed' : (methodRaw || 'cash');
+    const methodChanged = method !== origMethod;
+
+    let patch, toastMsg, isCancel = false;
+
+    // ★ v198: 금액을 바꾸지 않았으면 — 메모만 고쳐 저장할 때 discount·paidMethod·paidMethodDetail·paidAt·paidAmount 를
+    //   절대 건드리지 않는다. (할인완납 전표는 실수령액 프리필 그대로 저장 시 할인·완납·수금일 유지,
+    //   혼합결제 전표는 방법을 안 바꾸면 'mixed'와 이체/현금 구성 유지)
+    if (amountUnchanged && !_forceCancel) {
+        patch = { paidNote: note || null };
+        if (methodChanged) {
+            patch.crmControlled = null; // 납품앱 직접 결제 수정 → CRM 우선권 해제
+            patch.paidMethod = method;
+            if (origMethod === 'mixed') patch.paidMethodDetail = null; // 혼합 → 단일 방법 명시적 변경: 구성 정리
+            toastMsg = '💚 ' + _methodLabel(method) + '로 수정됨' + (o.isPaid ? ' (금액 유지)' : '');
+        } else {
+            toastMsg = note ? '💳 수금 메모 저장됨' : '💳 수금 메모가 지워졌습니다';
+        }
+    } else if (amount === 0) {
+        // 수금 취소(미수로 되돌리기) — 금액을 0으로 바꾸거나 🗑 수금취소를 누른 경우
         patch = { paidAmount: 0, isPaid: false, paidAt: null, paidNote: null,
                   paidMethod: null, paidMethodDetail: null, crmControlled: null, discount: null };
         toastMsg = '🔴 수금 취소 — 미수로 변경됨';
-    } else if (amount >= o.total) {
-        patch = { paidAmount: o.total, isPaid: true, paidAt: new Date().toISOString(),
-                  paidMethod: method, crmControlled: null, discount: null };
-        patch.paidNote = note || null; // ★ v197: 수금 수정 모달은 프리필된 메모를 직접 편집하는 곳 — 비우면 지운다
-        toastMsg = '💚 완납으로 수정됨 · ' + _methodLabel(method);
+        isCancel = true;
     } else {
-        patch = { paidAmount: amount, isPaid: false, paidAt: new Date().toISOString(), paidMethod: method, discount: null };
+        // ★ v151 fix + v198: 금액을 명시적으로 바꾼 경우에만 할인 초기화(discount:null) 후 재계산한다.
+        //   · 이미 paidAt 이 있던 전표는 기존 paidAt 유지 (금액 0 → 양수로 새로 입금될 때만 현재 시각)
+        //   · CRM 결제 전표(crmControlled:true) 부분 금액 수정에도 crmControlled:null 포함 (CRM 우선권 해제)
+        //   · 혼합 유지 시 이체/현금 구성은 새 금액 비율로 맞추고, 단일 방법이면 paidMethodDetail:null
+        const wasZero = !(o.paidAmount > 0);
+        const paidAtVal = wasZero ? new Date().toISOString() : (o.paidAt || new Date().toISOString());
+        const newIsPaid = amount >= o.total;
+        const newPaid = newIsPaid ? o.total : amount;
+        if (method === 'mixed') {
+            patch = { paidAmount: newPaid, isPaid: newIsPaid, paidAt: paidAtVal, paidMethod: 'mixed',
+                      paidMethodDetail: _scalePaidMethodDetail(o.paidMethodDetail, newPaid),
+                      crmControlled: null, discount: null };
+        } else {
+            patch = { paidAmount: newPaid, isPaid: newIsPaid, paidAt: paidAtVal, paidMethod: method,
+                      paidMethodDetail: null, crmControlled: null, discount: null };
+        }
         patch.paidNote = note || null; // ★ v197: 수금 수정 모달은 프리필된 메모를 직접 편집하는 곳 — 비우면 지운다
-        toastMsg = _methodLabel(method) + ' ' + fmt(amount) + '원으로 수정됨';
+        toastMsg = newIsPaid ? ('💚 완납으로 수정됨 · ' + _methodLabel(method))
+                             : (_methodLabel(method) + ' ' + fmt(amount) + '원으로 수정됨');
     }
-    Object.assign(o, patch);
-    toast(toastMsg, amount > 0 ? 'var(--green)' : undefined);
 
-    // ★ v113 fix: isShared 여부와 무관하게 payEditModal 먼저 닫기 (공유 전표도 모달 즉시 닫혀야 UI 갱신됨)
-    closeModal('payEditModal');
-
-    if (foundPeConfirm.isShared) {
-        _patchSharedOrder(foundPeConfirm.sharedWsId, orderId, patch)
-            .then(ok => {
-                if (ok) {
-                    _safeRefresh(
-                        () => showClientStatement(clientName, month),
-                        renderOrders, renderDashboard, updateInfoCounts, updateNavBadges,
-                        _refreshUnpaidIfActive, _refreshSettlementIfActive
-                    );
-                    // 공유 전표도 CRM 역방향 패치
-                    _afterDlPayPatch(o.id, o);
-                }
-            });
-    } else {
-        _markDirtyOrder(orderId);
-        _saveAndFlush();
-        _safeRefresh(
-            () => showClientStatement(clientName, month),
-            renderOrders, renderDashboard, updateInfoCounts, updateNavBadges,
-            () => _afterDlPayPatch(o.id, o),
-            _refreshUnpaidIfActive, _refreshSettlementIfActive
-        );
-    }
+    _applyPayEditPatch(patch, toastMsg, isCancel);
 }
 
 async function confirmPayEditCancel() {
     if (!await customConfirm('이 전표의 수금을 취소하고 미수로 되돌릴까요?')) return;
     document.getElementById('peAmount').value = '';
+    _payEditForceCancel = true;
     confirmPayEdit();
 }
 
@@ -1871,14 +2009,20 @@ async function _doBulkPay(selectedMethod) {
     const now = new Date().toISOString();
     const fbBulk = {};
     unpaidList.forEach(o => {
-        o.isPaid = true; o.paidAmount = o.total; o.paidAt = now; o.paidMethod = selectedMethod;
+        // ★ v198: 이전에 다른 방법(또는 혼합)으로 부분 수금한 전표를 일괄 완납하면 'mixed'로 전환하고
+        //   실수령 잔액(o.total - 기존 paidAmount)을 이번 방법의 칸에 누적한다.
+        const _addAmt = o.total - (o.paidAmount || 0);
+        const _mp = _resolvePaidMethodPatch(o, selectedMethod, _addAmt);
+        o.isPaid = true; o.paidAmount = o.total; o.paidAt = now; o.paidMethod = _mp.paidMethod;
+        if (_mp.paidMethodDetail !== undefined) o.paidMethodDetail = _mp.paidMethodDetail;
         o.crmControlled = null; // ★ v177: 납품앱 직접 결제 → CRM 우선권 해제
         if (o._sharedWsId) {
             const p = `workspaces/${o._sharedWsId}/orders/${o.id}`;
             fbBulk[p + '/isPaid']     = true;
             fbBulk[p + '/paidAmount'] = o.total;
             fbBulk[p + '/paidAt']     = now;
-            fbBulk[p + '/paidMethod'] = selectedMethod;
+            fbBulk[p + '/paidMethod'] = o.paidMethod;
+            fbBulk[p + '/paidMethodDetail'] = o.paidMethodDetail || null; // ★ v198
             fbBulk[p + '/crmControlled'] = null; // ★ v177
             fbBulk[p + '/updatedAt']  = _sharedUpdatedAt(now);
         } else {
@@ -1921,7 +2065,12 @@ async function bulkUnpayClient(clientName, month) {
     const paidList = paidAll;                                // 실제 되돌리는 대상은 반품 포함
     const retCnt = paidList.length - paidMain.length;
     const total = paidMain.reduce((s,o)=>s+o.total,0);
-    if (!await customConfirm(`${clientName} · ${month} 완납 ${paidMain.length}건(${fmt(total)}원)${retCnt ? ` + 반품/회수 ${retCnt}건` : ''}을 전부 취소하고 미수로 되돌릴까요?`)) return;
+    // ★ v198: 수금 메모(paidNote)가 있는 전표가 포함되면 함께 삭제된다는 안내를 덧붙인다
+    const _paidNotes = paidList.map(o => (o.paidNote == null ? '' : String(o.paidNote)).trim()).filter(Boolean);
+    const _paidNoteNotice = _paidNotes.length
+        ? `\n\n(💳 수금 메모 ${_paidNotes.length}건도 함께 삭제됩니다: "${_paidNotes.slice(0, 3).join('", "')}"${_paidNotes.length > 3 ? ` 외 ${_paidNotes.length - 3}건` : ''})`
+        : '';
+    if (!await customConfirm(`${clientName} · ${month} 완납 ${paidMain.length}건(${fmt(total)}원)${retCnt ? ` + 반품/회수 ${retCnt}건` : ''}을 전부 취소하고 미수로 되돌릴까요?${_paidNoteNotice}`)) return;
 
     const patch = { isPaid: false, paidAmount: 0, paidAt: null, paidNote: null,
                      paidMethod: null, discount: null, paidMethodDetail: null,

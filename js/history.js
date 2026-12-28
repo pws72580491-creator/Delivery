@@ -412,7 +412,9 @@ async function togglePaid(id) {
     if (!foundToggle) return;
     const o = foundToggle.order;
     if (o.isPaid) {
-        if (!await customConfirm('완납을 취소하고 미수로 되돌릴까요?')) return;
+        // ★ v198: 미수 복귀 시 수금 메모(paidNote)도 함께 삭제된다는 안내를 확인창에 명시
+        const _paidNoteNotice = o.paidNote ? `\n\n(💳 수금 메모 "${o.paidNote}"도 함께 삭제됩니다)` : '';
+        if (!await customConfirm('완납을 취소하고 미수로 되돌릴까요?' + _paidNoteNotice)) return;
         const patch = { isPaid: false, paidAmount: 0, paidAt: null, paidNote: null,
                         paidMethod: null, discount: null, paidMethodDetail: null,
                         crmControlled: null, dlControlled: null };
@@ -509,13 +511,16 @@ async function confirmQuickPayDiscount(method) {
     if (input <= 0) return toast('❗ 실수령액을 입력하세요');
     if (input > remain) return toast('❗ 실수령액이 청구금액보다 많습니다');
     const discount = remain - input;
+    // ★ v198: 이전에 다른 방법(또는 혼합)으로 부분 수금한 전표면 'mixed'로 전환하고 실수령 input 만큼만 누적
+    const _mp = _resolvePaidMethodPatch(o, method, input);
     const patch = {
         isPaid:     true,
         paidAmount: (o.paidAmount || 0) + input,
         paidAt:     new Date().toISOString(),
-        paidMethod: method,
+        paidMethod: _mp.paidMethod,
         crmControlled: null,
     };
+    if (_mp.paidMethodDetail !== undefined) patch.paidMethodDetail = _mp.paidMethodDetail;
     if (discount > 0) patch.discount = (o.discount || 0) + discount;
     const icon = method === 'transfer' ? '🏦' : '💵';
     const msg  = discount > 0 ? `${icon} 할인 완납 (할인 ${fmt(discount)}원)` : `${icon} 완납 처리`;
@@ -570,11 +575,14 @@ async function confirmQuickPay(method) {
     const foundCqp = _findOrderAnywhere(orderId);
     if (!foundCqp) return;
     const o = foundCqp.order;
+    // ★ v198: 이전에 다른 방법(또는 혼합)으로 부분 수금한 전표면 'mixed'로 전환하고 실수령 잔액만큼 누적
+    const _mp = _resolvePaidMethodPatch(o, method, o.total - (o.paidAmount || 0));
     const patch = {
         isPaid: true, paidAmount: o.total,
         paidAt: new Date().toISOString(),
-        paidMethod: method, crmControlled: null
+        paidMethod: _mp.paidMethod, crmControlled: null
     };
+    if (_mp.paidMethodDetail !== undefined) patch.paidMethodDetail = _mp.paidMethodDetail;
     const icon = method === 'transfer' ? '🏦' : '💵';
     const label = icon + ' ' + (method === 'transfer' ? '계좌이체' : '현금') + ' 완납 처리';
     if (foundCqp.isShared) {

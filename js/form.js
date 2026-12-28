@@ -36,7 +36,13 @@ function recalcStockFromOrders(silent = false) {
             if (!si) return;
             const k = si.id + '\u0001' + client;
             const cur = need.get(k) || { si, client, delta: 0 };
-            cur.delta += -(Number(it.qty) || 0);
+            // ★ v198: 재고 0에 막혀 일부만 차감된 품목(deducted)은 실제 차감된 양만 '이미 처리된 출고'로 본다.
+            //   예: 재고 5 → 10개 납품(클램프 −5, deducted:-5) → 같은 날 20개 입고 → 🔄 재계산이 요청량 −10 기준으로
+            //   −5를 또 차감하던 이중 차감 방지. (진짜 누락된·로그 없는 납품은 deducted가 없어 그대로 차감된다)
+            const qty = Number(it.qty) || 0;
+            const effQty = (it.deducted != null && it.deducted !== '' && isFinite(Number(it.deducted)))
+                ? -Number(it.deducted) : qty;
+            cur.delta += -effQty;
             need.set(k, cur);
         });
     });
@@ -46,25 +52,40 @@ function recalcStockFromOrders(silent = false) {
         const logs = si.log || [];
         // 품목 등록 때 오늘 납품이 이미 한꺼번에 반영된 품목은 건드리지 않음
         if (logs.some(l => (l.reason || '').includes('등록 시 오늘 납품 자동 반영') && (l.originalDate || l.date) === today)) return;
+        const _clientMatch = l => {
+            const r = l.reason || '';
+            return r.includes('(' + client + ')') || r.includes('(' + client + '·');
+        };
         const logged = logs.reduce((sum, l) => {
             if (l.type !== 'auto' && l.type !== 'in' && l.type !== 'edit_adj' && l.type !== 'restore') return sum;
             if ((l.originalDate || l.date) !== today) return sum;
-            const r = l.reason || '';
-            if (!(r.includes('(' + client + ')') || r.includes('(' + client + '·'))) return sum;
+            if (!_clientMatch(l)) return sum;
             return sum + (Number(l.qty) || 0);
         }, 0);
         const missing = +(delta - logged).toFixed(6);
         // 부호가 반대이거나 전표 합계보다 큰 보정은 하지 않는다 (삭제·수동 조정한 것을 되돌리지 않기 위해)
         if (missing === 0 || Math.sign(missing) !== Math.sign(delta) || Math.abs(missing) > Math.abs(delta)) return;
+        // ★ v198: 새 필드(capped/requested)가 없는 과거 차감 로그 중 '재고가 0에 막혀 끝난' 차감 로그가 있으면
+        //   이미 처리 시도된(재고 0에 걸려 일부만 차감된) 전표로 보고 추가 차감(이중 차감)을 하지 않는다. (과거 로그 안전장치)
+        const hasLegacyCappedLog = missing < 0 && logs.some(l =>
+            (l.type === 'auto' || l.type === 'edit_adj') &&
+            (l.originalDate || l.date) === today && _clientMatch(l) &&
+            l.capped !== true && l.requested == null &&
+            Number(l.before) > 0 && Number(l.after) === 0 && (Number(l.qty) || 0) < 0
+        );
+        if (hasLegacyCappedLog) return;
         const before = si.qty;
         si.qty = Math.max(0, +(before + missing).toFixed(6));
         const actual = +(si.qty - before).toFixed(6);
         if (actual === 0) return; // 재고가 이미 0이라 더 차감할 수 없는 경우
-        (si.log = si.log || []).unshift({ // 이력은 최신순(맨 앞)으로 쌓는다
+        const _logEntry = { // 이력은 최신순(맨 앞)으로 쌓는다
             type: missing >= 0 ? 'in' : 'auto', qty: actual, before, after: si.qty,
             reason: (missing >= 0 ? '반품/회수 입고(' : '납품차감(') + client + ') [재계산]',
             date: today, at: new Date().toISOString()
-        });
+        };
+        // ★ v198: 재고 0에 막혀 요청량보다 적게 움직인 경우 요청량·capped 표기
+        if (Math.abs(actual) < Math.abs(missing)) { _logEntry.requested = missing; _logEntry.capped = true; }
+        (si.log = si.log || []).unshift(_logEntry);
         si.log = _trimLogByDate(si.log);
         fixedCount++;
     });
@@ -667,8 +688,12 @@ async function _submitOrderImpl() {
                 //   이 값을 전표 품목에 기록해 두면 전표를 지울 때 실제 차감분만 돌려줄 수 있다.
                 it._stockDelta = +(si.qty - before).toFixed(6);
                 si.updatedAt = new Date().toISOString();
-                (si.log = si.log||[]).unshift({ type: isReturn ? 'in' : 'auto', qty:si.qty-before, before, after:si.qty,
-                    reason: (isReturn ? (isSharedVirtual ? '공유대납반품입고(' : '반품/회수 입고(') : (isSharedVirtual ? '공유대납차감(' : '납품차감(')) + client.name + ')', date:group.date, at:new Date().toISOString() });
+                const _reqDelta = isReturn ? qtyNum : -qtyNum;
+                const _autoLog = { type: isReturn ? 'in' : 'auto', qty: it._stockDelta, before, after: si.qty,
+                    reason: (isReturn ? (isSharedVirtual ? '공유대납반품입고(' : '반품/회수 입고(') : (isSharedVirtual ? '공유대납차감(' : '납품차감(')) + client.name + ')', date:group.date, at:new Date().toISOString() };
+                // ★ v198: 재고 0에 막혀 요청량보다 적게 차감된 경우 요청량·capped 표기 (재계산 이중 차감 방지·이력 추적용)
+                if (!isReturn && Math.abs(_reqDelta) > 0 && Math.abs(it._stockDelta) < Math.abs(_reqDelta)) { _autoLog.requested = _reqDelta; _autoLog.capped = true; }
+                (si.log = si.log||[]).unshift(_autoLog);
                 si.log = _trimLogByDate(si.log);
             });
         });
