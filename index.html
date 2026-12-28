@@ -13,7 +13,7 @@
     <meta name="apple-mobile-web-app-title" content="납품관리">
     <link rel="apple-touch-icon" href="./icon-192.png">
     <link rel="manifest" href="./manifest.json">
-    <title>납품 관리 Pro v198</title>
+    <title>납품 관리 Pro v199</title>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js" defer></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js" defer></script>
     <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-app-compat.js" defer></script>
@@ -62,7 +62,7 @@
             <div class="logo-icon">📦</div>
             <div>
                 <div class="logo-text">납품 관리 Pro</div>
-                <div class="logo-sub">v198 · PWA 앱 설치 지원</div>
+                <div class="logo-sub">v199 · PWA 앱 설치 지원</div>
             </div>
         </div>
         <div class="header-btns">
@@ -649,7 +649,7 @@
     <div class="card">
         <div class="card-title">앱 정보</div>
         <div style="font-size:13px;color:var(--text2);line-height:2;margin-bottom:12px;">
-            버전: <strong style="color:var(--accent);">v198</strong> &nbsp;·&nbsp; PWA 앱 설치 지원<br>
+            버전: <strong style="color:var(--accent);">v199</strong> &nbsp;·&nbsp; PWA 앱 설치 지원<br>
             거래처: <span id="infoClients">0</span>개 &nbsp;·&nbsp;
             납품내역: <span id="infoOrders">0</span>건
         </div>
@@ -662,6 +662,10 @@
             <div style="font-size:11px;font-weight:700;color:var(--text2);letter-spacing:.7px;text-transform:uppercase;margin-bottom:8px;">변경 이력</div>
             <div id="changelogList" style="display:flex;flex-direction:column;gap:6px;">
                 <!-- 현재 버전 -->
+                <div class="changelog-item">
+                    <span class="changelog-ver" style="color:var(--green);">v199</span>
+                    <span class="changelog-desc">실시간 동기화 데이터 유실 버그 3건 수정 + 수금 개선 3건. ① CRM 결제·공유 납품 알림이 도착해도 아직 서버에 올라가지 않은 내 메모 수정은 덮어쓰지 않고, 삭제한 전표는 되살리지 않습니다. ② 다른 기기 변경이 도착한 직후 업로드가 진행 중이면 그 변경이 '오래된 데이터'로 버려지던 문제를 수정했습니다 — 업로드가 끝난 뒤(성공·실패·flushSync 모두) 서버의 최신 내용을 다시 받아 반영합니다. ③ 이미 일부 받은 전표를 전액 할인(추가 수령 0원)으로 완납해도 기존 수금 방법(현금/이체/혼합 구성)을 유지합니다. ④ 입금 배분 때 반품/회수 전표에는 수금 메모가 붙지 않습니다. ⑤ 메모 모아보기에서 반품 전표의 ✏️(수금 수정) 버튼을 숨겼습니다(수금 메모는 내역·상세의 수금 수정에서 편집).</span>
+                </div>
                 <div class="changelog-item">
                     <span class="changelog-ver" style="color:var(--green);">v198</span>
                     <span class="changelog-desc">외부 검수 지적 8건 수정. ① 수금 수정에서 메모만 고쳐 저장할 때 할인완납(실수령·할인)·혼합결제(이체/현금 구성)·수금일(paidAt)을 그대로 보존합니다. 수금 수정 창에 할인완납 안내(실수령/할인 금액)와 혼합결제 버튼(💳 이체+현금 구성)이 표시되고, 금액을 명시적으로 바꾼 경우에만 할인이 초기화·재계산됩니다. ② 카드/계좌이체로 일부 수금한 전표를 다른 방법(현금 등)으로 완납하거나 할인완납하면 수금 방법이 '혼합결제'로 바뀌고 이체·현금 구성(paidMethodDetail)이 누적됩니다(퀵페이·할인완납·전체완납 4개 경로). ③ 재고 탭 🔄 재계산이 재고 0에 막혀 일부만 차감된 납품을 다시 차감하던 이중 차감 버그를 수정했습니다. ④ CRM 결제 전표를 부분 금액으로 수정할 때도 CRM 우선권(crmControlled)을 해제합니다. ⑤ 내역 화면에서 수금 수정을 저장해도 거래명세표 창이 갑자기 열리지 않습니다(명세표가 열려 있을 때만 갱신). ⑥ 반품/회수 전표는 수금 수정에서 금액·방법을 바꿀 수 없고 수금 메모만 수정됩니다(0원으로 저장돼 수금 취소로 변하던 오작동 방지). ⑦ '미수 복귀'·완납 전체 취소 확인창에 수금 메모도 함께 삭제된다는 안내를 추가했습니다. ⑧ 사용설명서 버전 표기를 v198로 갱신했습니다.</span>
