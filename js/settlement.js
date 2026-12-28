@@ -1261,6 +1261,12 @@ function _accumulatePaidMethodDetail(o, transfer, cash) {
 function _resolvePaidMethodPatch(o, method, addAmt) {
     const prevMethod = o.paidMethod;
     const prevPaid = o.paidAmount || 0;
+    // ★ v199: 추가 수령액이 0원(전액 할인으로 마감 등)이면 기존 수금 방법·구성을 그대로 유지한다.
+    //   이미 다른 방법으로 일부 받은 전표를 0원으로 완납해도 'mixed'로 바뀌지 않는다(0원이 더해져 구성만 바뀌던 문제).
+    //   paidMethodDetail: undefined → 호출부가 기존 paidMethodDetail을 덮어쓰지 않고 유지한다.
+    if (prevPaid > 0 && !!prevMethod && addAmt === 0) {
+        return { paidMethod: prevMethod, paidMethodDetail: undefined };
+    }
     const willBeMixed = prevPaid > 0 && !!prevMethod && (prevMethod === 'mixed' || prevMethod !== method);
     if (!willBeMixed) {
         return { paidMethod: method, paidMethodDetail: o.paidMethodDetail ? null : undefined };
@@ -1619,7 +1625,8 @@ async function confirmPartialPayDiscount() {
         };
         if (_mp.paidMethodDetail !== undefined) patch.paidMethodDetail = _mp.paidMethodDetail;
         if (discountAmt > 0) patch.discount = (o.discount || 0) + discountAmt;
-        if (note) patch.paidNote = _appendPaidNote(o.paidNote, note); // ★ v197: 이전 수금 메모 보존
+        // ★ v199: 반품/회수 전표에는 입금 배분 메모를 붙이지 않는다(수금 메모 혼입 방지)
+        if (note && !o.isReturn) patch.paidNote = _appendPaidNote(o.paidNote, note); // ★ v197: 이전 수금 메모 보존
         patch.crmControlled = null; // 납품앱 직접 결제 → CRM 우선권 해제 (공유 전표 Firebase에도 반영)
         Object.assign(o, patch);
         // ★ v177: 예전엔 여기서 delete o.crmControlled(→undefined)로 지워, '명시적 null이면 서버값으로 되돌리지 않는' 보호(v132)가
@@ -1680,7 +1687,8 @@ async function confirmPartialPay() {
             const applyTransfer = Math.round(transferAmt * ratio);
             const applyCash     = apply - applyTransfer;
             const patch = { paidMethodDetail: _accumulatePaidMethodDetail(o, applyTransfer, applyCash), paidAt: now, paidMethod: 'mixed', crmControlled: null }; // ★ v177: 납품앱 직접 결제 → CRM 우선권 해제
-            if (note) patch.paidNote = _appendPaidNote(o.paidNote, note); // ★ v197: 이전 수금 메모 보존
+            // ★ v199: 반품/회수 전표에는 입금 배분 메모를 붙이지 않는다
+            if (note && !o.isReturn) patch.paidNote = _appendPaidNote(o.paidNote, note); // ★ v197: 이전 수금 메모 보존
             return patch;
         });
         _flushSharedPayUpdates(_res.fbUpdates, '[공유부분수금]', _res.applied);
@@ -1726,7 +1734,8 @@ async function confirmPartialPay() {
         const _mp = _resolvePaidMethodPatch(o, method, apply);
         const patch = { paidAt: now, paidMethod: _mp.paidMethod, crmControlled: null }; // ★ v177: 완납 때도 CRM 우선권 해제(예전엔 부분 입금일 때만)
         if (_mp.paidMethodDetail !== undefined) patch.paidMethodDetail = _mp.paidMethodDetail;
-        if (note) patch.paidNote = _appendPaidNote(o.paidNote, note); // ★ v197: 이전 수금 메모 보존
+        // ★ v199: 반품/회수 전표에는 입금 배분 메모를 붙이지 않는다
+        if (note && !o.isReturn) patch.paidNote = _appendPaidNote(o.paidNote, note); // ★ v197: 이전 수금 메모 보존
         return patch;
     });
 
