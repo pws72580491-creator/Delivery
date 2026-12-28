@@ -1,5 +1,5 @@
-// ★ v196: 오프라인 페이지 이동(navigate) 폴백 보완 — 캐시에 없는 하위 경로(/sub, /sub/ 등)도 저장된 /index.html 로 열림 — 캐시 이름을 올려 즉시 갱신되게 함
-const CACHE_NAME = 'delivery-pro-v196';
+// ★ v197: 수금 메모(결제일) 표시·보존 — 내역 카드·상세·메모 모아보기에 수금 메모 표시, 부분 수금 메모 이어 붙이기 — 캐시 이름을 올려 즉시 갱신되게 함
+const CACHE_NAME = 'delivery-pro-v197';
 // ★ v164: 외부 CDN 스크립트(Firebase / xlsx / html2canvas)는 버전이 URL에 박혀 있어 내용이 바뀌지 않으므로 별도 캐시에 보관.
 //   예전엔 SW가 외부 요청을 전혀 캐시하지 않아, 브라우저 HTTP 캐시가 비워진 상태에서 오프라인으로 앱을 열면
 //   Firebase SDK가 로드되지 않았다. 앱 버전이 바뀌어도 지워지지 않도록 CACHE_NAME과 분리했다.

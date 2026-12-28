@@ -432,6 +432,25 @@ body.light .stat-card.orange .stat-value { color:#a07010; }
 .order-memo-body.priority-1 { background:var(--blue-dim); border-left-color:var(--blue); color:var(--blue); }
 .order-memo-body.priority-3 { background:var(--red-dim); border-left-color:var(--red); color:var(--red); }
 
+/* 수금 메모(결제일 등) — ★ v197: 일반 메모(주황)와 구분되는 파란 블록 (내역 카드·상세 팝업) */
+.order-paid-note {
+    margin:8px 0 4px;
+    padding:6px 10px;
+    background:var(--blue-dim);
+    border-left:3px solid var(--blue);
+    border-radius:0 8px 8px 0;
+    font-size:13px; color:var(--blue);
+    line-height:1.5; white-space:pre-wrap;
+    cursor:pointer;
+    display:block;
+    box-sizing:border-box;
+    word-break:break-all;
+}
+.order-paid-note:active { opacity:.7; }
+.order-paid-note-label { font-weight:800; font-size:12px; letter-spacing:.2px; }
+.order-paid-note.detail { cursor:default; margin:10px 0 0; }
+.order-paid-note.detail:active { opacity:1; }
+
 /* 이전 메모 (현재 카드에 메모 없을 때) — 색은 저장 당시 중요도(priority-1/2/3)를 그대로 따르고, 흐림 효과로만 "이전"임을 표시 */
 .order-memo-prev {
     opacity:.85;
@@ -1978,6 +1997,13 @@ button, a, input, select, textarea,
 }
 .memo-delete-btn:active { opacity:1; background:var(--danger-dim, rgba(255,80,80,.15)); }
 .memo-detail-text   { font-size:14px; color:var(--text1); line-height:1.6; white-space:pre-wrap; }
+/* ★ v197: 메모 모아보기 상세의 수금 메모(결제일) — 일반 메모와 구분 표시 */
+.memo-detail-paidnote {
+    font-size:13px; color:var(--blue); line-height:1.6; white-space:pre-wrap;
+    margin-top:6px; padding:6px 10px; background:var(--blue-dim);
+    border-left:3px solid var(--blue); border-radius:0 8px 8px 0;
+    word-break:break-all;
+}
 .memo-detail-amount {
     font-size:12px; color:var(--text3);
     margin-top:9px; padding-top:9px;
