@@ -781,7 +781,12 @@ let _syncGuard = false;
 let _syncGuardSetAt = 0;     // ★ v106 fix: _syncGuard=true로 전환된 시각 (워치독이 박제 감지에 사용)
 let _intentionalDisconnect = false; // ★ v110: _goOfflineForBackground()의 의도된 goOffline 여부 (오류 표시 오인 방지)
 let _errorGraceTimer = null; // ★ v144: 소켓 끊김 감지 후 바로 🔴 표시하지 않고 유예시간(15초) 동안 🟡 재연결 중으로 표시 — 그 안에 복구되면 🔴 노출 안 됨
-let _pendingFbSnap = null;   // _syncGuard 중 도착한 타기기 변경 스냅샷 (처리 보류)
+// ★ v199: 업로드(_syncGuard·flushSync) 중 도착한 타기기 변경 표시.
+//   업로드 시작 때 _bumpWsVersion으로 ws_version을 미리 올려 두기 때문에, 그 사이 도착한 타기기 스냅샷은
+//   version 검사(오래된 데이터)로 버려지거나 _pendingFbSnap에 담겼다가 업로드 후 version 검사에 다시 걸려 사라졌다.
+//   → 도착 사실만 남겨 두고, 업로드가 끝나면 서버 최신본을 다시 받아(workspaceRef.get) 반영한다.
+let _pendingRemoteRefetch = false;
+let _pendingRemoteRetry = 0;   // 서버 재조회 실패 시 자동 재시도 횟수(성공하면 0으로 복귀)
 let _rtPollTimer   = null;   // 실시간 폴링 백업 타이머
 // _connectGuard: _doConnect의 초기 .get() 처리가 완료되기 전 true
 //   → .on() 리스너가 먼저 실행되는 레이스 컨디션 방지
@@ -911,7 +916,15 @@ function _applySharedClientsClearedFromServer(serverClearedVal) {
 function _mergeIncomingOrders(incoming) {
     let changed = false;
     incoming.forEach(o => {
-        const idx = orders.findIndex(x => x.id === o.id);
+        const id = String(o.id);
+        // ★ v199: 아직 서버에 올라가지 않은 내 로컬 수정(_dirtyOrders)은 덮어쓰지 않는다.
+        //   (CRM 결제·공유 납품 알림이 업로드 전에 도착해 방금 고친 메모 등이 사라지던 문제)
+        //   일반 수신 경로(_overlayPendingOrders)와 같은 보호 원칙.
+        if (_dirtyOrders.has(id)) return;
+        // ★ v199: 아직 서버에 올라가지 않은 내 삭제(_deletedOrders)는 되살리지 않는다.
+        //   (삭제가 서버에 올라가기 전에 공유 납품·CRM 알림이 오면 orders.push로 되살아나던 문제)
+        if (_deletedOrders.has(id)) return;
+        const idx = orders.findIndex(x => String(x.id) === id);
         if (idx < 0) {
             orders.push(o);
             changed = true;
@@ -923,10 +936,52 @@ function _mergeIncomingOrders(incoming) {
     return changed;
 }
 
-function _fbValueHandler(snap) {
+// ★ v199: 업로드가 진행 중인지 — debouncedSync의 _syncGuard 또는 flushSync의 _flushSyncInProgress
+function _isUploadInProgress() {
+    return _syncGuard || (typeof _flushSyncInProgress !== 'undefined' && !!_flushSyncInProgress);
+}
+
+// ★ v199: 업로드 도중 도착한 타기기 변경을 업로드 종료 후 서버 최신본으로 반영한다.
+//   · _syncGuard 중 받은 옛 스냅샷(_pendingFbSnap)을 그대로 다시 처리하면, 업로드 시작 때 _bumpWsVersion으로
+//     올린 version 때문에 '오래된 데이터'로 버려진다.
+//   · 업로드 성공 후에는 서버의 top-level writtenBy/version이 내 업로드(SESSION_ID)로 덮여 있어
+//     일반 _fbValueHandler 경로(echo 차단·version 검사)로는 서버에 합쳐진 최신 내용을 읽을 수 없다.
+//   · 그래서 서버에서 최신 스냅샷을 다시 받아 '강제 재조회(force)' 모드로 병합한다.
+//     (자기 echo 검사·version 검사·업로드 중 보류만 건너뛰고, 거래처·전표·단가·재고 병합과
+//      _overlayPendingOrders의 로컬 변경 보호는 그대로 거친다)
+async function _flushPendingRemoteRefetch() {
+    if (!_pendingRemoteRefetch) return;
+    if (_isUploadInProgress()) return;                                   // 업로드가 끝날 때 다시 호출된다
+    if (!workspaceRef || !isConnected || !_initialLoadDone || _connectGuard) return;
+    _pendingRemoteRefetch = false;
+    try {
+        const snap = await _withTimeout(workspaceRef.get(), 8000, 'pendingRemote.get');
+        if (_isUploadInProgress() || _connectGuard) {
+            _pendingRemoteRefetch = true;                                // 그 사이 다시 업로드/연결 처리 시작
+            return;
+        }
+        if (snap && snap.val()) {
+            _pendingRemoteRetry = 0;
+            _fbValueHandler(snap, { force: true });
+        }
+    } catch (e) {
+        _pendingRemoteRefetch = true;
+        diagLog('⚠️ 업로드 중 타기기 변경 재조회 실패', String(e && e.message || e));
+        if (_pendingRemoteRetry < 2 && isConnected) {
+            _pendingRemoteRetry++;
+            setTimeout(() => { if (_pendingRemoteRefetch) _flushPendingRemoteRefetch(); }, 3000);
+        }
+    }
+}
+
+function _fbValueHandler(snap, _opts) {
     try {
         const d = snap.val();
         if (!d) return;
+        // ★ v199: 업로드 종료 후 서버 최신본을 다시 받아 반영하는 '강제 재조회' 모드
+        //   (force: true) — 자기 echo(writtenBy === SESSION_ID)·version 검사·업로드 중 보류를 건너뛰고
+        //   아래 병합 블록(거래처·전표·단가·재고)으로 서버 최신 상태를 반영한다.
+        const _force = !!(_opts && _opts.force);
         // ★ v192: 공유 거래처 '전부 해제' 표시(sharedClientsClearedAt)는 실시간으로 바로 반영한다.
         //   _saveMySharedClients 는 sharedClients 계열 두 경로만 쓰므로(writtenBy·version 미변경)
         //   다른 기기의 스냅샷이 '내가 올린 echo'나 '낡은 version'으로 보여 기존 차단문에 걸릴 수 있어,
@@ -938,7 +993,7 @@ function _fbValueHandler(snap) {
         }
         if (!_initialLoadDone) return;  // 초기 .get() 처리 전 차단
         if (_connectGuard)     return;  // 초기 연결 중 레이스 컨디션 차단
-        if (d.writtenBy === SESSION_ID) return; // 자기 자신이 올린 echo 차단
+        if (!_force && d.writtenBy === SESSION_ID) return; // 자기 자신이 올린 echo 차단
         // ★ v191p2: 서버 스냅샷을 실제로 받았으니 '초기 로드 실패' 상태를 푼다 — 이제 전체 로드로 본다
         if (typeof _initialLoadFailed !== 'undefined') _initialLoadFailed = false;
 
@@ -947,6 +1002,28 @@ function _fbValueHandler(snap) {
         // → 이들은 자체 우선권 로직(CRM_EXTERNAL, __shared_by__)으로 처리됨
         const _isCrmOrShared = typeof d.writtenBy === 'string' &&
             (d.writtenBy === 'CRM_EXTERNAL' || d.writtenBy.startsWith('__shared_by__:'));
+        if (_force) {
+            // ★ v199: 강제 재조회 모드 — 서버 version이 내 업로드보다 낮거나(업로드가 version을 덮음)
+            //   writtenBy가 내 세션이어도, 서버에 합쳐진 최신 내용을 반영해야 하므로 검사를 건너뛴다.
+            //   version은 더 큰 값만 받아 기록한다(다른 기기의 다음 version과 비교 기준).
+            if (d.version) {
+                const localVer = parseInt(localStorage.getItem('ws_version') || '0', 10);
+                if (d.version > localVer) localStorage.setItem('ws_version', String(d.version));
+            }
+        } else {
+        // ★ v199: 업로드 중(_syncGuard·flushSync, _bumpWsVersion 이후 포함) 도착한 타기기 변경은
+        //   version 검사보다 먼저 잡아 둔다 — 업로드 시작 때 미리 올린 ws_version 때문에
+        //   '오래된 데이터'로 버려지지 않게. 업로드가 끝나면 서버 최신본을 다시 받아 반영한다.
+        //   단, CRM/공유납품 알림(_isCrmOrShared)은 version 검사를 우회하는 자체 즉시 병합 경로를 그대로 쓴다.
+        if (!_isCrmOrShared && _isUploadInProgress()) {
+            if (d.version) {
+                const _lvGuard = parseInt(localStorage.getItem('ws_version') || '0', 10);
+                if (d.version > _lvGuard) localStorage.setItem('ws_version', String(d.version));
+            }
+            _pendingRemoteRefetch = true;
+            diagLog('⏸ 업로드 중 타기기 변경 감지', '업로드 완료 후 서버 최신본 재조회 예약');
+            return;
+        }
         if (d.version && !_isCrmOrShared) {
             const localVer = parseInt(localStorage.getItem('ws_version') || '0', 10);
             if (d.version < localVer) {
@@ -966,15 +1043,19 @@ function _fbValueHandler(snap) {
                 const incoming = _orderListFromFb(d.orders);
                 // 서버에서 온 orders map 기준으로 기존 orders를 개별 merge (★ v190: 공통 헬퍼)
                 const changed = _mergeIncomingOrders(incoming);
+                // ★ v164: 아직 올리지 못한 로컬 변경이 있으면 hash를 '동기화됨'으로 덮지 않는다(다음 업로드 판정 유지)
+                // ★ v199: dirty/deleted로 건너뛴 전표 때문에 changed가 false여도 대기 중인 변경의 재업로드 흐름을 유지
+                const _pend = _dirtyOrders.size || _deletedOrders.size;
                 if (changed) {
-                    // ★ v164: 아직 올리지 못한 로컬 변경이 있으면 hash를 '동기화됨'으로 덮지 않는다(다음 업로드 판정 유지)
-                    const _pend = _dirtyOrders.size || _deletedOrders.size;
                     lastHash.orders = _pend ? '' : dataHash(orders);
                     saveToLocal();
                     _fullRender();
                     setSyncStatus('online');
                     toast('📦 공유 납품이 등록됐습니다', 'var(--accent)', 2500);
                     if (_pend) debouncedSync();
+                } else if (_pend) {
+                    lastHash.orders = '';
+                    debouncedSync();
                 }
             }
             return;
@@ -987,21 +1068,21 @@ function _fbValueHandler(snap) {
                 const incoming = _orderListFromFb(d.orders);
                 // ★ v190: 공유 납품 경로와 같은 merge 헬퍼를 쓴다 (로컬에만 있는 항목은 건드리지 않음)
                 const changed = _mergeIncomingOrders(incoming);
+                const _pend = _dirtyOrders.size || _deletedOrders.size; // ★ v164 (위와 동일)
                 if (changed) {
-                    const _pend = _dirtyOrders.size || _deletedOrders.size; // ★ v164 (위와 동일)
                     lastHash.orders = _pend ? '' : dataHash(orders);
                     saveToLocal();
                     _fullRender();
                     setSyncStatus('online');
                     if (_pend) debouncedSync();
                     toast('💳 CRM에서 결제 처리됨 — 화면이 업데이트됐습니다', 'var(--green)', 3000);
+                } else if (_pend) {
+                    lastHash.orders = '';
+                    debouncedSync();
                 }
             }
             return;
         }
-
-        // ★ _syncGuard 중 도착한 타기기 변경 → 버리지 않고 보류, 업로드 완료 후 처리
-        if (_syncGuard) { _pendingFbSnap = snap; return; }
 
         // ★ writtenBy가 명시된 경우(현행 앱): 다른 세션이면 무조건 수락
         //   writtenBy 없는 구버전 데이터만 timestamp 비교로 stale 여부 판단
@@ -1017,6 +1098,8 @@ function _fbValueHandler(snap) {
             if (localWriteMs > 0 && localWriteMs >= serverUpdatedAt &&
                 (Date.now() - localWriteMs) < RECENT_WINDOW_MS) return;
         }
+        } // end if (!_force) — 업로드 중이 아닐 때 도착한 최신 스냅샷이므로 남아 있던 재조회 예약은 해제
+        _pendingRemoteRefetch = false;
 
         let changed = false;
         let _needUpload = false;
