@@ -1131,6 +1131,7 @@ function _doConnect(id, auto=false) {
         _initialLoadFailed = false; // ★ v191p2: 새 연결 시도 — 성공하면 아래에서 '전체 로드 완료'로 판정된다
         _connectGuard    = true;   // ★ Problem 1: .get() 완료 전까지 리스너 차단
         _syncGuard       = false;  // 재연결 시 가드 초기화
+        _pendingRemoteRefetch = false; _pendingRemoteRetry = 0; // ★ v199: 새 연결의 초기 .get()이 서버 최신본을 통째로 반영하므로 재조회 예약 초기화
         setSyncStatus('syncing');
         document.getElementById('connectBtn').style.display    = 'none';
         document.getElementById('disconnectBtn').style.display = 'block';
@@ -1484,6 +1485,7 @@ function disconnectWorkspace() {
     debouncedSync.cancel();
     workspaceRef=null; isConnected=false;
     _syncGuard=false; _connectGuard=false; // 가드 초기화
+    _pendingRemoteRefetch = false; _pendingRemoteRetry = 0; // ★ v199: 연결 해제 시 재조회 예약 초기화
     // 재연결 시 변경사항을 정확히 업로드하도록 lastHash 초기화
     lastHash = { clients:'', orders:'', prices:'', stock:'' };
     setSyncStatus('offline');
