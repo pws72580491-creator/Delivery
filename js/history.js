@@ -172,12 +172,15 @@ function renderOrders() {
     const _isMine   = o => o._mySharedEntry || !o.delegatedBy;
     const totalAmt  = filtered.filter(o=>!o.isVoid && _isMine(o)).reduce((s,o)=>s+_et(o),0);
     const paidAmt     = filtered.filter(o=>!o.isVoid && _isMine(o)).reduce((s,o)=>s+_actualPaid(o),0);
-    const unpaidAmt   = Math.max(0, totalAmt - paidAmt);
+    // ★ v201: 미수금을 대시보드·정산·미수 탭과 같은 기준(거래처별 상쇄: _sumUnpaidByClient)으로 계산한다.
+    //   예전엔 총매출−수금(전 거래처 합산)이라, 다른 거래처의 미반납 반품(-)이 가나식당의 미수금을 깎았다.
+    const unpaidAmt   = _sumUnpaidByClient(filtered.filter(o => !o.isVoid && _isMine(o)));
     // 수금방법별 집계 (paidMethodDetail 우선, 없으면 paidMethod 기준)
     let cashAmt = 0, transferAmt = 0, mixedAmt = 0, otherPaidAmt = 0;
     filtered.filter(o=>!o.isVoid && _isMine(o)).forEach(o => { // ★ v178: 수금 합계와 같이 남이 대납한 전표 제외
         const got = _actualPaid(o);
-        if (got <= 0) return;
+        // ★ v201: 수금 처리된 반품 전표(got < 0)도 해당 수금 방법 합계에서 차감한다(예: 현금 100,000 + 반품 -20,000 → 현금 80,000)
+        if (got === 0) return;
         if (o.paidMethod === 'mixed') {
             if (o.paidMethodDetail) {
                 transferAmt += (o.paidMethodDetail.transfer || 0);
@@ -814,6 +817,10 @@ function saveClientEditFromHistory() {
         c.name = newName;
         // ★ v191: 공개(sharedClients) 목록도 새 이름으로 교체 — 상대방 대납 전표 필터가 옛 이름으로 남지 않게
         _renameMySharedClient(oldName, newName);
+        // ★ v201: 재고 이력 사유의 '(옛이름)'도 새 이름으로 — 안 바꾸면 🔄 재고 재계산이 이미 차감된 납품을 또 차감한다
+        if (typeof _renameClientStockLogs === 'function') _renameClientStockLogs(oldName, newName);
+        // ★ v201: 공유(대납) 전표 캐시의 clientName도 새 이름으로 — 미수금 집계 키가 갈라지지 않게(서버 갱신도 시도)
+        if (typeof _renameSharedClientOrders === 'function') _renameSharedClientOrders(oldName, newName);
         // 관련 전표에 이름 일괄 반영
         let orderCount = 0;
         const oldNameTrim = oldName.trim();
@@ -1081,6 +1088,7 @@ async function saveOrderEdit() {
     // ★ v191: 수정 전 금액·실제 수령액 — 완납 전표를 금액 늘려 고칠 때 차액을 미수로 남기는 판단에 쓴다
     const _beforeTotal = Number(o.total || 0);
     const _beforePaid  = (o.paidAmount != null) ? Number(o.paidAmount) : (_beforeTotal - (Number(o.discount) || 0));
+    const _beforeDate  = o.date;   // ★ v201: 납품일자 변경 감지 — 재고 이력의 기준 날짜를 옮기기 위해
 
     // ── 공유 내역이면 A의 Firebase에 저장하되, 내가 대납한 거래이므로 내 재고도 수량 차이만큼 보정 ──
     if (foundEdit.isShared) {
@@ -1156,6 +1164,46 @@ async function saveOrderEdit() {
             const _r2 = document.getElementById('oeditReturnReason');
             if (_r2) patch.returnReason = _r2.value || null;
         }
+        // ★ v201: 공유(대납) 전표도 일반 전표와 같은 규칙으로 금액 수정 시 완납·미수·할인·수금액을 보정한다.
+        //   예전엔 이 분기에 보정이 빠져 있어, 완납 100,000원 전표를 200,000원으로 고쳐도 차액 100,000원이 미수로 남지 않고
+        //   다 받은 것으로 남았다.
+        let _paidShortS = 0, _discountAdjustedS = 0, _autoCompletedS = false;
+        if (!o.isPaid) {
+            if ((o.paidAmount || 0) >= total && total > 0) {
+                patch.isPaid = true; patch.paidAmount = total; patch.discount = null;
+                _autoCompletedS = true;
+            } else if ((o.paidAmount || 0) > total) {
+                patch.paidAmount = 0; patch.discount = null;
+            }
+        } else {
+            if (total > _beforeTotal) {
+                if (total > _beforePaid) {
+                    patch.paidAmount = _beforePaid; patch.isPaid = false; patch.discount = null;
+                    _paidShortS = total - _beforePaid;
+                } else if (o.discount > 0) {
+                    if ((o.paidAmount || 0) >= total) { patch.paidAmount = total; patch.discount = null; }
+                } else {
+                    patch.paidAmount = total;
+                }
+            } else if (total < _beforeTotal) {
+                if ((Number(o.discount) || 0) > 0) {
+                    if (_beforePaid >= total) {
+                        patch.isPaid = true; patch.paidAmount = total; patch.discount = null;
+                    } else {
+                        patch.isPaid = true; patch.paidAmount = _beforePaid; patch.discount = total - _beforePaid;
+                        _discountAdjustedS = total - _beforePaid;
+                    }
+                } else {
+                    patch.paidAmount = total;
+                }
+            }
+        }
+        // ★ v201: 혼합결제 상세 합계가 보정된 수금액을 넘지 않게 비례 배분으로 맞춘다
+        if (o.paidMethod === 'mixed' && o.paidMethodDetail) {
+            const _paidAfterS = (patch.paidAmount != null) ? patch.paidAmount : (o.paidAmount || 0);
+            const _cappedDetS = _capMixedDetailToPaid(o.paidMethodDetail, _paidAfterS);
+            if (_cappedDetS) patch.paidMethodDetail = _cappedDetS;
+        }
         const ok = await _patchSharedOrder(foundEdit.sharedWsId, id, patch);
         if (ok) {
             // ── 자동 재고 보정 — 저장 성공 후에만 적용 ──
@@ -1183,7 +1231,13 @@ async function saveOrderEdit() {
                 () => { if (document.getElementById('statementModal')?.classList.contains('open')) showClientStatement(o.clientName, (patch.date || o.date).slice(0, 7)); },
                 renderOrders, renderDashboard, updateInfoCounts, updateNavBadges,
                 _refreshUnpaidIfActive, _refreshSettlementIfActive,
-                () => toast('✅ 공유 납품 내역이 수정되었습니다', 'var(--green)')
+                () => toast(_paidShortS > 0
+                    ? `✏️ 공유 납품 내역이 수정되었습니다 — 늘어난 ${fmt(_paidShortS)}원은 미수로 남습니다`
+                    : _discountAdjustedS > 0
+                        ? `💚 공유 납품 내역이 수정되었습니다 — 할인 ${fmt(_discountAdjustedS)}원으로 맞췄습니다`
+                        : _autoCompletedS
+                            ? '💚 공유 납품 내역이 수정되었습니다 — 완납 처리되었습니다'
+                            : '✅ 공유 납품 내역이 수정되었습니다', 'var(--green)')
             );
         }
         return;
@@ -1270,6 +1324,11 @@ async function saveOrderEdit() {
     })), (wasVoid || wasNoStock) ? [] : o.items, _oeditStockAdj);
     const total = items.reduce((s, it) => s + it.total, 0);
 
+    // ★ v201: 납품일자를 바꾸면 이 전표로 생긴 재고 이력의 기준 날짜(originalDate)도 새 날짜로 옮긴다.
+    //   안 옮기면 🔄 재고 재계산이 '어제 차감된 납품'을 오늘 것도 다시 차감(이중 차감)한다.
+    if (_beforeDate !== date && typeof _moveOrderStockLogDate === 'function') {
+        _moveOrderStockLogDate(o.clientName || '', _beforeDate, date);
+    }
     o.date  = date;
     o.items = items;
     o.total = total;
@@ -1345,6 +1404,12 @@ async function saveOrderEdit() {
             }
         }
         // total === _beforeTotal: 금액 변화가 없으므로 isPaid / paidAmount / discount를 그대로 보존
+    }
+    // ★ v201: 혼합결제 전표의 수금액이 새 총액에 맞춰 줄면(캡핑) paidMethodDetail 합계도 수금액에 맞춘다.
+    //   예) 이체 7만+현금 3만=10만, 총액 15만 → 9만으로 수정 시 수금액 9만에 맞춰 6.3만+2.7만으로 비례 보정
+    if (o.paidMethod === 'mixed' && o.paidMethodDetail) {
+        const _cappedDet = _capMixedDetailToPaid(o.paidMethodDetail, o.paidAmount || 0);
+        if (_cappedDet) o.paidMethodDetail = _cappedDet;
     }
     // 단가 캐시 갱신
     items.forEach(it => { if (it.price > 0) prices[it.name] = it.price; });

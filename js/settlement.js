@@ -1291,16 +1291,35 @@ function _payEditPrefillAmount(o) {
 //   · 혼합결제 전표 금액을 바꿀 때 예전처럼 비율로 자동 배분하지 않는다(v1.9.8 _scalePaidMethodDetail 제거).
 function syncPayEditMixed() {
     if (_getPayMethod('pe') !== 'mixed') { _updatePayEditMixedHint(); return; }
+    // ★ v201: 이체·현금 칸을 모두 비웠을 때는 peAmount를 0으로 강제하지 않는다.
+    //   (빈 칸 = 수금 취소가 아니라 '아직 입력하지 않음' — 저장은 confirmPayEdit에서 막고, 취소는 🗑 수금취소 버튼으로)
+    if (_payEditMixedFieldsEmpty()) { _updatePayEditMixedHint(); return; }
     const t = _moneyVal('peMixedTransfer');
     const c = _moneyVal('peMixedCash');
     _setMoneyVal('peAmount', t + c);
     _updatePayEditMixedHint();
 }
-function _updatePayEditMixedHint() {
+// ★ v201: 이체·현금 두 칸이 모두 '빈 문자열'인지 — 명시적으로 '0'을 넣은 것과 구분한다
+function _payEditMixedFieldsEmpty() {
+    const tf = document.getElementById('peMixedTransfer');
+    const cf = document.getElementById('peMixedCash');
+    const tEmpty = !tf || String(tf.value == null ? '' : tf.value).trim() === '';
+    const cEmpty = !cf || String(cf.value == null ? '' : cf.value).trim() === '';
+    return tEmpty && cEmpty;
+}
+let _peMixedPrefillHad = false;   // ★ v201: openPayEdit 때 기존 혼합 구성(이체/현금)이 있었는지 — 안내 문구 구분용
+function _updatePayEditMixedHint(mode) {
     const hint = document.getElementById('peMixedHint');
     if (!hint) return;
     const mi = document.getElementById('peMixedInputs');
     if (mi && mi.style.display === 'none') { hint.innerHTML = ''; return; }
+    if (_payEditMixedFieldsEmpty()) {
+        // ★ v201: 비어 있을 때는 0원으로 계산하지 않고 입력을 안내한다
+        hint.innerHTML = (mode === 'prompt' || !_peMixedPrefillHad)
+            ? '💡 수정할 수금액에 맞춰 이체·현금을 직접 나눠 입력해 주세요'
+            : '⚠️ 이체 또는 현금 금액을 입력해 주세요 (취소는 수금취소 버튼)';
+        return;
+    }
     const t   = _moneyVal('peMixedTransfer');
     const c   = _moneyVal('peMixedCash');
     const sum = t + c;
@@ -1308,6 +1327,33 @@ function _updatePayEditMixedHint() {
     hint.innerHTML = `🏦 이체 ${fmt(t)}원 + 💵 현금 ${fmt(c)}원 = <strong>${fmt(sum)}원</strong> ` +
         (sum === amt ? '<span style="color:var(--green);">✅ 수정할 수금액과 같습니다</span>'
                      : `<span style="color:var(--red);">⚠ 수정할 수금액 ${fmt(amt)}원과 ${fmt(Math.abs(amt - sum))}원 다릅니다</span>`);
+}
+// ★ v201: 수금 수정 모달의 빠른 금액 버튼(전액·절반·빠른금액·수금 취소) — 혼합결제 전표면 이체·현금 칸과 함께 자연스럽게 갱신한다.
+//   · 수금 취소(0원): 두 칸을 '0'으로 채워 명시적 취소(저장 시 수금 취소로 처리)
+//   · 전액·절반 등: 금액만 설정하고 이체·현금 칸은 비워 사용자가 직접 나누어 적게 한다(비율로 지어내지 않음)
+function _payEditQuick(val) {
+    const method = _getPayMethod('pe');
+    const mi = document.getElementById('peMixedInputs');
+    const mixedShown = !!(mi && mi.style.display !== 'none');
+    if (method === 'mixed' && mixedShown) {
+        const tf = document.getElementById('peMixedTransfer');
+        const cf = document.getElementById('peMixedCash');
+        if (Number(val) === 0) {
+            if (tf) tf.value = '0';
+            if (cf) cf.value = '0';
+            const amtEl = document.getElementById('peAmount');
+            if (amtEl) amtEl.value = '0';
+            _updatePayEditMixedHint();
+        } else {
+            if (tf) tf.value = '';
+            if (cf) cf.value = '';
+            _setMoneyVal('peAmount', Number(val) || 0);
+            _updatePayEditMixedHint('prompt');
+        }
+        return;
+    }
+    _setMoneyVal('peAmount', Number(val) || 0);
+    _updatePayEditMixedHint();
 }
 
 // ★ v197: 수금 메모(결제일 등) 이어 붙이기 — 부분 수금을 여러 번 해도 이전 결제 메모를 덮어쓰지 않고 보존한다.
@@ -1856,7 +1902,7 @@ function openPayEdit(orderId, clientName, month) {
     const quickEl = document.getElementById('peQuickBtns');
     quickEl.innerHTML = isReturnOrder ? '' : btns.slice(0, 5).map(b =>
         `<button type="button" class="chip" style="font-size:11px;padding:5px 10px;"
-         onclick="_setMoneyVal('peAmount',${b.val});_updatePayEditMixedHint();">${b.label}</button>`
+         onclick="_payEditQuick(${b.val})">${b.label}</button>`
     ).join('');
     quickEl.style.display = isReturnOrder ? 'none' : '';
 
@@ -1879,10 +1925,12 @@ function openPayEdit(orderId, clientName, month) {
     if (mixedInputs) {
         if (isMixedPaid && !isReturnOrder) {
             const d = o.paidMethodDetail || {};
+            _peMixedPrefillHad = (Number(d.transfer) || 0) > 0 || (Number(d.cash) || 0) > 0;  // ★ v201
             _setMoneyVal('peMixedTransfer', Number(d.transfer) || 0);
             _setMoneyVal('peMixedCash',     Number(d.cash) || 0);
             mixedInputs.style.display = '';
         } else {
+            _peMixedPrefillHad = false;
             mixedInputs.style.display = 'none';
             const tf = document.getElementById('peMixedTransfer'); if (tf) tf.value = '';
             const cf = document.getElementById('peMixedCash');     if (cf) cf.value = '';
@@ -1919,21 +1967,41 @@ function confirmPayEdit() {
         }
     };
     const _applyPayEditPatch = (patch, toastMsg, isCancel) => {
-        Object.assign(o, patch);
-        toast(toastMsg, isCancel ? undefined : 'var(--green)');
         // ★ v113 fix: isShared 여부와 무관하게 payEditModal 먼저 닫기 (공유 전표도 모달 즉시 닫혀야 UI 갱신됨)
         closeModal('payEditModal');
         if (foundPeConfirm.isShared) {
+            // ★ v201: 공유 전표는 서버 반영이 성공(ok)했을 때만 로컬 캐시에 반영한다(성공 시 _patchSharedOrder가 캐시를 갱신).
+            //   예전엔 서버 응답을 기다리지 않고 먼저 Object.assign(o, patch)을 해서, 충돌(committed:false)·권한 오류로
+            //   저장이 실패해도 로컬 캐시만 바뀐 채 남았다(서버와 어긋난 수금 상태).
+            //   실패하면 캐시는 원본 스냅샷으로 되돌리고 안내 토스트를 띄운다.
+            //   (오프라인·타임아웃은 _patchSharedOrder가 캐시 반영 + 대기 큐 보관으로 ok=true 처리)
+            const snapshot = JSON.parse(JSON.stringify(o));
+            const _rollbackPayEdit = () => {
+                Object.keys(o).forEach(k => { if (!(k in snapshot)) delete o[k]; });
+                Object.assign(o, snapshot);
+            };
             _patchSharedOrder(foundPeConfirm.sharedWsId, orderId, patch)
                 .then(ok => {
                     if (ok) {
+                        toast(toastMsg, isCancel ? undefined : 'var(--green)');
                         _safeRefresh(_refreshPeStatement, renderOrders, renderDashboard, updateInfoCounts, updateNavBadges,
                             _refreshUnpaidIfActive, _refreshSettlementIfActive);
                         // 공유 전표도 CRM 역방향 패치
                         _afterDlPayPatch(o.id, o);
+                    } else {
+                        _rollbackPayEdit();
+                        toast('❗ 수금 수정이 서버에 반영되지 않았습니다 — 잠시 후 다시 시도해 주세요', 'var(--red)', 4000);
+                        _safeRefresh(_refreshPeStatement, renderOrders, renderDashboard, updateInfoCounts, updateNavBadges,
+                            _refreshUnpaidIfActive, _refreshSettlementIfActive);
                     }
+                })
+                .catch(() => {
+                    _rollbackPayEdit();
+                    toast('❗ 수금 수정이 서버에 반영되지 않았습니다 — 잠시 후 다시 시도해 주세요', 'var(--red)', 4000);
                 });
         } else {
+            Object.assign(o, patch);
+            toast(toastMsg, isCancel ? undefined : 'var(--green)');
             _markDirtyOrder(orderId);
             _saveAndFlush();
             _safeRefresh(_refreshPeStatement, renderOrders, renderDashboard, updateInfoCounts, updateNavBadges,
@@ -1970,6 +2038,19 @@ function confirmPayEdit() {
     const _mixedSumError = () => toast(
         '❗ 이체 + 현금 합계가 수정할 수금액과 같아야 합니다 (이체 ' + fmt(mixedTransfer) + '원 + 현금 ' + fmt(mixedCash) +
         '원 = ' + fmt(mixedSum) + '원 / 수정할 수금액 ' + fmt(amount) + '원)', 'var(--red)', 4000);
+
+    // ★ v201: 혼합결제에서 이체·현금 칸을 모두 비운 채 저장하려 하면 실수 수금 취소로 처리되지 않게 막는다.
+    //   (명시적으로 '0'을 넣은 경우는 기존처럼 수금 취소 가능 — 빈 문자열과 '0'을 구분)
+    //   v2.0.0 이전의 paidMethodDetail 없는 옛 혼합 전표는 두 칸이 빈 채로 열리므로, 금액·방법을 안 바꾸고 메모만 저장하는 것은 허용한다.
+    const _mixedShownNow = (() => { const _mi = document.getElementById('peMixedInputs'); return !!_mi && _mi.style.display !== 'none'; })();
+    if (method === 'mixed' && _mixedShownNow && _payEditMixedFieldsEmpty() && amount > 0 && !_forceCancel) {
+        const _origT0 = Number((o.paidMethodDetail || {}).transfer) || 0;
+        const _origC0 = Number((o.paidMethodDetail || {}).cash) || 0;
+        const _legacyMemoOnly = amountUnchanged && !methodChanged && _origT0 === 0 && _origC0 === 0;
+        if (!_legacyMemoOnly) {
+            return toast('⚠️ 이체 또는 현금 금액을 입력해 주세요 (취소는 수금취소 버튼)', 'var(--orange)', 3500);
+        }
+    }
 
     let patch, toastMsg, isCancel = false;
 

@@ -222,6 +222,22 @@ function _actualPaid(o) {
     return o.total;
 }
 
+// ★ v201: 혼합결제 상세(이체+현금) 합계가 실제 수금액(paidAmount)을 넘으면 비례 배분으로 맞춘다.
+//   예) 이체 70,000 + 현금 30,000 = 100,000 전표의 총액을 90,000으로 줄여 수금액이 90,000으로 캡핑되면
+//       이체 63,000 + 현금 27,000으로 비율을 유지해 맞춘다(합계가 수금액 이하면 그대로 두고 null 반환).
+function _capMixedDetailToPaid(detail, paid) {
+    if (!detail) return null;
+    const t = Number(detail.transfer) || 0;
+    const c = Number(detail.cash) || 0;
+    const sum = t + c;
+    const target = Number(paid) || 0;
+    if (sum <= target) return null;
+    if (target <= 0) return { transfer: 0, cash: 0 };
+    const newCash = Math.min(target, Math.max(0, Math.round(target * c / sum)));
+    const newTransfer = target - newCash;
+    return { transfer: Math.max(0, newTransfer), cash: Math.max(0, newCash) };
+}
+
 // ★ v190p2: 전표 한 건의 남은 미수액 (청구액 − 실제 수금액)
 //   청구액은 할인 완납 전표면 실청구액(total−discount), 그 외는 total.
 //   반품/회수 전표(total<0)는 그대로 음수가 되어 같은 거래처의 미수금과 상쇄된다.
@@ -779,6 +795,10 @@ function _overlayPendingOrders(list) {
 //   → 리스너가 업로드 응답 echo를 받아 로컬 데이터를 덮어쓰는 것을 차단
 let _syncGuard = false;
 let _syncGuardSetAt = 0;     // ★ v106 fix: _syncGuard=true로 전환된 시각 (워치독이 박제 감지에 사용)
+// ★ v201: flushSync 진행 중에 들어온 동기화 요청(debouncedSync) 표시.
+//   flushSync와 debouncedSync가 동시에 업로드하면 오래된 스냅샷이 나중에 서버를 덮어쓸 수 있어, 진행 중인 debouncedSync는
+//   건너뛰고 이 표시를 남겼다가 flushSync가 끝나면 다시 예약한다.
+let _pendingSyncAfterFlush = false;
 let _intentionalDisconnect = false; // ★ v110: _goOfflineForBackground()의 의도된 goOffline 여부 (오류 표시 오인 방지)
 let _errorGraceTimer = null; // ★ v144: 소켓 끊김 감지 후 바로 🔴 표시하지 않고 유예시간(15초) 동안 🟡 재연결 중으로 표시 — 그 안에 복구되면 🔴 노출 안 됨
 // ★ v199: 업로드(_syncGuard·flushSync) 중 도착한 타기기 변경 표시.
@@ -1095,7 +1115,12 @@ function _fbValueHandler(snap, _opts) {
                     _fullRender();
                     setSyncStatus('online');
                     if (_pend) debouncedSync();
-                    toast('💳 CRM에서 결제 처리됨 — 화면이 업데이트됐습니다', 'var(--green)', 3000);
+                    // ★ v201: CRM이 결제를 처리한 알림인지, 완납을 취소(미수로 되돌림)한 알림인지 구분해 안내한다
+                    const _crmPaid   = incoming.some(o => o.isPaid || Number(o.paidAmount) > 0);
+                    const _crmUnpaid = incoming.some(o => !o.isPaid && !(Number(o.paidAmount) > 0));
+                    if (_crmPaid)        toast('💳 CRM에서 결제 처리됨 — 화면이 업데이트됐습니다', 'var(--green)', 3000);
+                    else if (_crmUnpaid) toast('💳 CRM에서 결제가 취소됨 — 미수로 업데이트됐습니다', 'var(--orange)', 3000);
+                    else                 toast('💳 CRM 결제 정보가 업데이트됐습니다', 'var(--green)', 3000);
                 } else if (_pend) {
                     lastHash.orders = '';
                     debouncedSync();

@@ -182,6 +182,14 @@ function _mergeCrmPaymentFields(localMinified, serverOrder) {
     if (serverOrder.paidAt)                localMinified.paidAt        = serverOrder.paidAt;
     if (serverOrder.paidMethod)            localMinified.paidMethod    = serverOrder.paidMethod;
     if (serverOrder.paidMethodDetail)      localMinified.paidMethodDetail = serverOrder.paidMethodDetail;
+    // ★ v201: CRM이 완납을 취소해 서버가 미수(isPaid false · paidAmount 0)로 내려오면 로컬에 남아 있던
+    //   결제 방법·구성·수금일도 함께 지운다. (예전엔 paidMethod/paidMethodDetail/paidAt이 그대로 남아
+    //   수금 수정 창이 혼합결제로 열리고 이전 구성이 보였다)
+    if (!serverOrder.isPaid && !(Number(serverOrder.paidAmount) > 0)) {
+        if ('paidMethod' in localMinified)       localMinified.paidMethod       = null;
+        if ('paidMethodDetail' in localMinified) localMinified.paidMethodDetail = null;
+        if ('paidAt' in localMinified)           localMinified.paidAt           = null;
+    }
     localMinified.crmControlled = true; // 플래그 전파
 }
 
@@ -336,6 +344,14 @@ function normalizeBackupData(data) {
 let _syncExcRetry = 0; // ★ v182: 예외로 실패한 동기화의 자동 재시도 횟수(성공하면 0으로 복귀)
 async function _debouncedSyncImpl() {
     if (!workspaceRef || !isConnected) { diagLog('⏭ 동기화 스킵', `workspaceRef=${!!workspaceRef}, isConnected=${isConnected}`); return; }  // 오프라인이거나 미연결 시 즉시 중단
+    // ★ v201: flushSync가 진행 중이면 동시에 업로드하지 않는다 — 둘이 각자 만든 스냅샷으로 거의 동시에 쓰면
+    //   먼저 시작한 flushSync의 오래된 스냅샷이 나중에 도착해 debouncedSync가 올린 최신 내용을 덮어썼다.
+    //   진행 중인 요청은 표시만 남기고, flushSync가 끝나면(_releaseFlushSyncGuard) 다시 예약한다.
+    if (typeof _flushSyncInProgress !== 'undefined' && _flushSyncInProgress) {
+        _pendingSyncAfterFlush = true;
+        diagLog('⏭ 동기화 보류', 'flushSync 진행 중 — 끝난 뒤 다시 예약');
+        return;
+    }
     // ★ v99 fix: 이미 업로드 진행 중이면 중복 실행 차단 (이후 호출은 debounce 재예약으로 처리)
     if (_syncGuard) { diagLog('⏭ 동기화 스킵', `이미 진행 중 (_syncGuard, ${Math.round((Date.now()-_syncGuardSetAt)/1000)}초째)`); return; }
     diagLog('🔵 동기화 시작');

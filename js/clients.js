@@ -26,6 +26,10 @@ function saveClient() {
             if (oldName !== name) {
                 // ★ v191: 공개(sharedClients) 목록도 새 이름으로 교체 — 상대방 대납 전표 필터(allowedNames)가 옛 이름으로 남지 않게
                 if (typeof _renameMySharedClient === 'function') _renameMySharedClient(oldName, name);
+                // ★ v201: 재고 이력 사유의 '(옛이름)'도 새 이름으로 — 안 바꾸면 🔄 재고 재계산이 이미 차감된 납품을 또 차감한다
+                if (typeof _renameClientStockLogs === 'function') _renameClientStockLogs(oldName, name);
+                // ★ v201: 공유(대납) 전표 캐시의 clientName도 새 이름으로 — 미수금 집계 키가 갈라지지 않게(서버 갱신도 시도)
+                if (typeof _renameSharedClientOrders === 'function') _renameSharedClientOrders(oldName, name);
                 let orderCount = 0;
                 const oldNameTrim = oldName.trim();
                 orders.forEach(o => {

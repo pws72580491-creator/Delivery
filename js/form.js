@@ -18,6 +18,59 @@ function findStockByName(name) {
 // ★ v173: '품목 × 거래처' 단위로 '전표가 요구하는 재고 변화량'과 '이력에 이미 반영된 변화량'을 비교해 부족분만 보충한다.
 //   예전엔 이력의 수량이 전표 수량과 정확히 같을 때만 '이미 반영됨'으로 봐서, 수량을 고치거나(20→25)
 //   타인거래→내거래로 바꾼 전표(수정보정 이력)와 품목 등록 때 반영된 납품은 재계산 때마다 한 번 더 차감되었다.
+// ★ v201: 재고 이력 사유 문자열에서 거래처 이름을 꺼낸다.
+//   예: '납품차감(가나식당)' → '가나식당', '납품삭제복구(가나식당(신)·2026-12-29)' → '가나식당(신)',
+//       '납품차감(가나식당) [재계산]' → '가나식당' (거래처 이름 자체에 괄호가 들어갈 수 있어 첫 '('부터 마지막 ')'까지로 자른다)
+function _stockLogClientName(reason) {
+    const s = String(reason || '').replace(/\s*\[재계산\]\s*$/, '');
+    const a = s.indexOf('(');
+    const b = s.lastIndexOf(')');
+    if (a < 0 || b <= a) return '';
+    return s.slice(a + 1, b).split('·')[0].trim();
+}
+
+// ★ v201: 거래처 이름이 바뀌면 재고 이력 사유의 '(옛이름)' / '(옛이름·'을 새 이름으로 바꾼다.
+//   재고 재계산(recalcStockFromOrders)은 이력 사유의 거래처 이름으로 '이미 차감된 납품'을 판별하므로,
+//   이름만 바꿔 두면 그 납품을 다시 차감(이중 차감)하게 된다.
+//   반환: 바뀐 로그 수
+function _renameClientStockLogs(oldName, newName) {
+    const oldT = (oldName == null ? '' : String(oldName)).trim();
+    const newT = (newName == null ? '' : String(newName)).trim();
+    if (!oldT || !newT || oldT === newT) return 0;
+    let n = 0;
+    (typeof stockItems !== 'undefined' ? stockItems : []).forEach(si => {
+        ((si && si.log) || []).forEach(l => {
+            if (!l || typeof l.reason !== 'string' || !l.reason) return;
+            let r = l.reason.replace('(' + oldT + ')', '(' + newT + ')');
+            r = r.replace('(' + oldT + '·', '(' + newT + '·');
+            if (r !== l.reason) { l.reason = r; n++; }
+        });
+    });
+    return n;
+}
+
+// ★ v201: 전표의 납품일자를 바꾸면 그 전표로 생긴 재고 이력의 기준 날짜(originalDate)를 새 날짜로 옮긴다.
+//   재고 재계산은 (originalDate || date)가 오늘인 이력으로 '이미 차감된 납품'을 판별하므로,
+//   날짜만 바꾸면 같은 납품을 오늘 것으로 보고 다시 차감(이중 차감)하게 된다.
+//   반환: 옮긴 로그 수
+function _moveOrderStockLogDate(clientName, oldDate, newDate) {
+    const c = (clientName == null ? '' : String(clientName)).trim();
+    if (!c || !oldDate || !newDate || oldDate === newDate) return 0;
+    let n = 0;
+    (typeof stockItems !== 'undefined' ? stockItems : []).forEach(si => {
+        ((si && si.log) || []).forEach(l => {
+            if (!l) return;
+            if ((l.originalDate || l.date) !== oldDate) return;
+            if (l.type !== 'auto' && l.type !== 'in' && l.type !== 'edit_adj' && l.type !== 'restore') return;
+            const r = l.reason || '';
+            if (!(r.includes('(' + c + ')') || r.includes('(' + c + '·'))) return;
+            l.originalDate = newDate;
+            n++;
+        });
+    });
+    return n;
+}
+
 function recalcStockFromOrders(silent = false) {
     if (!stockAutoDeduct) return 0;
     let fixedCount = 0;
@@ -26,6 +79,9 @@ function recalcStockFromOrders(silent = false) {
     // ① 오늘 전표가 요구하는 재고 변화량 (일반 납품: 음수 차감 / 반품·회수: 양수 입고)
     //   ★ 오늘 전표만 대상 — 재고 이력은 최근 7일만 보관되고 과거 전표의 차감은 날짜별로 따로 추적되지 않으므로 과거 전표는 매번 다시 차감되는 심각한 버그가 됨
     //   ★ delegatedBy(대납 전표)는 남(B)이 자기 재고로 배송한 거래 — 내(A) 재고와 무관하므로 제외
+    //   ★ v201: 납품(출고 out)과 반품(입고 in)의 요구량을 따로 누적한다.
+    //     예전엔 하나로 합친 delta로 비교하고 '보정량이 delta보다 크면 건너뛰는' 가드가 있어, 같은 날 반품 입고(+5)와
+    //     누락된 납품(-10)이 겹치면 delta=-5, missing=-10 → |missing|>|delta| 로 누락 납품 차감을 건너뛰었다.
     const need = new Map();
     orders.forEach(o => {
         if (o.date !== today) return;
@@ -35,36 +91,62 @@ function recalcStockFromOrders(silent = false) {
             const si = findStockByName(it.name);
             if (!si) return;
             const k = si.id + '\u0001' + client;
-            const cur = need.get(k) || { si, client, delta: 0 };
+            const cur = need.get(k) || { si, client, out: 0, in: 0 };
             // ★ v198: 재고 0에 막혀 일부만 차감된 품목(deducted)은 실제 차감된 양만 '이미 처리된 출고'로 본다.
             //   예: 재고 5 → 10개 납품(클램프 −5, deducted:-5) → 같은 날 20개 입고 → 🔄 재계산이 요청량 −10 기준으로
             //   −5를 또 차감하던 이중 차감 방지. (진짜 누락된·로그 없는 납품은 deducted가 없어 그대로 차감된다)
             const qty = Number(it.qty) || 0;
             const effQty = (it.deducted != null && it.deducted !== '' && isFinite(Number(it.deducted)))
                 ? -Number(it.deducted) : qty;
-            cur.delta += -effQty;
+            const d = -effQty;   // 전표가 요구하는 재고 변화량 (납품 −, 반품 +)
+            if (d < 0) cur.out += d; else cur.in += d;
             need.set(k, cur);
         });
     });
 
+    // 거래처 이름이 바뀐 뒤 남은 옛 이름 이력을 되살리기 위한 판단 재료 — 지금 거래처·전표에 있는 이름 목록
+    const _knownClientNames = new Set();
+    (typeof clients !== 'undefined' ? clients : []).forEach(c => { if (c && c.name) _knownClientNames.add(String(c.name).trim()); });
+    orders.forEach(o => { if (o && o.clientName) _knownClientNames.add(String(o.clientName).trim()); });
+
     // ② 이력에 이미 반영된 양과 비교해 부족분만 보충
-    need.forEach(({ si, client, delta }) => {
+    need.forEach(({ si, client, out, in: inQty }) => {
         const logs = si.log || [];
         // 품목 등록 때 오늘 납품이 이미 한꺼번에 반영된 품목은 건드리지 않음
         if (logs.some(l => (l.reason || '').includes('등록 시 오늘 납품 자동 반영') && (l.originalDate || l.date) === today)) return;
         const _clientMatch = l => {
             const r = l.reason || '';
-            return r.includes('(' + client + ')') || r.includes('(' + client + '·');
+            if (r.includes('(' + client + ')') || r.includes('(' + client + '·')) return true;
+            // ★ v201: v2.0.0 이하에서 거래처 이름을 바꾼 뒤 이력 사유에 옛 이름이 그대로 남은 경우 되살린다.
+            //   사유의 이름이 지금 어느 거래처·전표에도 없는 이름이고 현재 이름과 앞/뒤가 겹치면(예: '가나식당' → '가나식당(신)')
+            //   같은 거래처의 이력으로 보고, 사유 이름도 새 이름으로 바로잡는다.
+            const lc = _stockLogClientName(r);
+            if (lc && lc !== client && !_knownClientNames.has(lc)) {
+                const a = lc.trim(), b = client.trim();
+                if (a && b && (b.startsWith(a) || a.startsWith(b))) {
+                    l.reason = r.replace('(' + a + ')', '(' + b + ')').replace('(' + a + '·', '(' + b + '·');
+                    return true;
+                }
+            }
+            return false;
         };
-        const logged = logs.reduce((sum, l) => {
-            if (l.type !== 'auto' && l.type !== 'in' && l.type !== 'edit_adj' && l.type !== 'restore') return sum;
-            if ((l.originalDate || l.date) !== today) return sum;
-            if (!_clientMatch(l)) return sum;
-            return sum + (Number(l.qty) || 0);
-        }, 0);
-        const missing = +(delta - logged).toFixed(6);
-        // 부호가 반대이거나 전표 합계보다 큰 보정은 하지 않는다 (삭제·수동 조정한 것을 되돌리지 않기 위해)
-        if (missing === 0 || Math.sign(missing) !== Math.sign(delta) || Math.abs(missing) > Math.abs(delta)) return;
+        let loggedOut = 0, loggedIn = 0;
+        logs.forEach(l => {
+            if (l.type !== 'auto' && l.type !== 'in' && l.type !== 'edit_adj' && l.type !== 'restore') return;
+            if ((l.originalDate || l.date) !== today) return;
+            if (!_clientMatch(l)) return;
+            const q = Number(l.qty) || 0;
+            if (q < 0) loggedOut += q; else loggedIn += q;
+        });
+        // 출고(납품)·입고(반품) 각각 부족분 보정 — 부호가 반대인 보정은 하지 않는다(삭제·수동 조정한 것을 되돌리지 않기 위해)
+        let missingOut = out - loggedOut;
+        if (missingOut !== 0 && Math.sign(missingOut) !== Math.sign(out)) missingOut = 0;
+        if (Math.abs(missingOut) > Math.abs(out)) missingOut = out;
+        let missingIn = inQty - loggedIn;
+        if (missingIn !== 0 && Math.sign(missingIn) !== Math.sign(inQty)) missingIn = 0;
+        if (Math.abs(missingIn) > Math.abs(inQty)) missingIn = inQty;
+        const missing = +(missingOut + missingIn).toFixed(6);
+        if (missing === 0) return;
         // ★ v200: v198에 넣었던 '과거 차감 로그(before>0 · after=0)면 재고 0에 막힌 전표' 휴리스틱을 제거했다.
         //   정상 소진(재고 10 → 10개 납품 → 0)도 이 조건에 걸려, 같은 거래처 누락분(5개)을 재계산해도
         //   영원히 차감되지 않았다(20개 입고 후 재계산 → 15개가 돼야 하는데 20개 그대로).

@@ -923,6 +923,14 @@ function toggleClientTooltip(e, card) {
 })();
 // 자주 껐다 켜는 환경에서 debounce 대기 중 종료로 인한 데이터 유실 방지
 let _flushSyncInProgress = false; // ★ v113: 중복 실행 방지
+// ★ v201: flushSync 종료 공통 처리 — 보류 표시(_pendingSyncAfterFlush)가 있으면 동기화를 다시 예약한다
+function _releaseFlushSyncGuard() {
+    _flushSyncInProgress = false;
+    if (typeof _pendingSyncAfterFlush !== 'undefined' && _pendingSyncAfterFlush) {
+        _pendingSyncAfterFlush = false;
+        if (isConnected) debouncedSync();
+    }
+}
 
 async function _flushSync() {
     if (!workspaceRef || !isConnected) { diagLog('⏭ flushSync 스킵', `workspaceRef=${!!workspaceRef}, isConnected=${isConnected}`); return; }
@@ -940,15 +948,12 @@ async function _flushSync() {
     // 이후 모든 flushSync가 계속 스킵되는 위험이 있었음(가드를 최상단으로 당기며 새로 생긴 여지).
     // → try/catch로 감싸 어떤 경로로 실패하든 가드를 반드시 해제하도록 보강.
     try {
-    const ch = dataHash(clients);
+    let ch = null, ph = null, sh = null;   // ★ v201: orders.once await 이후 최신 상태로 다시 계산한다
     const oh = dataHash(orders);
-    const ph = dataHash(prices);
-    const sh = dataHash(stockItems);
     let changed = false;
     let ordersChanged = false; // ★ v122: orders는 orders/{id} 경로별 키로 기록되므로 별도 플래그로 추적
     let _deltaSnap = null;     // ★ v164: 이번 업로드에 포함된 dirty/deleted id 스냅샷
     const updates = {};
-    if (ch !== lastHash.clients) { updates.clients    = clients.map(_minifyClient); changed = true; }
     if (oh !== lastHash.orders)  {
         // ★ v122 fix: orders 노드 전체 덮어쓰기(updates.orders = {...}) 대신 건별 경로 병합으로 변경.
         // 기존엔 내 로컬 orders 스냅샷으로 서버의 orders 노드 전체를 교체했기 때문에,
@@ -968,7 +973,7 @@ async function _flushSync() {
             diagLog('⚠️ flushSync CRM 조회 실패(병합 없이 진행)', String(e && e.message || e));
         }
         // ★ await 중 isConnected가 끊겼으면 여기서 중단 (가드 해제 후 재시도는 다음 트리거에서)
-        if (!isConnected) { diagLog('⚡ flushSync 중단', 'CRM 조회 중 연결 끊김'); _flushSyncInProgress = false; return; }
+        if (!isConnected) { diagLog('⚡ flushSync 중단', 'CRM 조회 중 연결 끊김'); _releaseFlushSyncGuard(); return; }
         // ★ v164: debouncedSync와 같은 기준으로 변경된 전표만 올린다(20건 미만).
         //   예전엔 flushSync가 매번 전체 전표를 업로드했고, 납품 등록·수금처럼 중요한 저장(saveData(true))마다 실행돼
         //   전표 수가 많을수록 느려지고 타임아웃 실패가 잦았음.
@@ -990,9 +995,15 @@ async function _flushSync() {
         changed = true;
         ordersChanged = true;
     }
+    // ★ v201: await orders.once 동안 바뀐 거래처·단가·재고를 최신 상태로 다시 계산해 올린다.
+    //   예전엔 await 이전 스냅샷(clients A2)을 그대로 올려, await 중 저장된 최신 값(A3)을 덮어썼다.
+    ch = dataHash(clients);
+    if (ch !== lastHash.clients) { updates.clients    = clients.map(_minifyClient); changed = true; }
+    ph = dataHash(prices);
     if (ph !== lastHash.prices)  { updates.prices     = prices;     changed = true; }
+    sh = dataHash(stockItems);
     if (sh !== lastHash.stock)   { updates.stockItems = _getLightStock(); changed = true; }
-    if (!changed) { diagLog('⏭ flushSync 스킵', '변경사항 없음'); _flushSyncInProgress = false; return; }
+    if (!changed) { diagLog('⏭ flushSync 스킵', '변경사항 없음'); _releaseFlushSyncGuard(); return; }
     const nowIso = new Date().toISOString();
     updates.lastUpdated = nowIso;
     updates.writtenBy   = SESSION_ID;
@@ -1014,7 +1025,7 @@ async function _flushSync() {
     const _flushAbortCheck = setInterval(() => {
         if (!isConnected && _flushSyncInProgress) {
             clearInterval(_flushAbortCheck);
-            _flushSyncInProgress = false;
+            _releaseFlushSyncGuard();
             diagLog('⚡ flushSync 조기 중단', 'isConnected=false 감지 → hash 롤백');
             _restoreVer();
             _rollbackSyncHashes(updates, ordersChanged);
@@ -1022,7 +1033,7 @@ async function _flushSync() {
     }, 300);
     _withTimeout(Promise.resolve().then(() => workspaceRef.update(_fbSanitize(updates, 'flushSync'))), 5000, 'flushSync.update').then(() => {
         clearInterval(_flushAbortCheck);
-        _flushSyncInProgress = false;
+        _releaseFlushSyncGuard();
         diagLog('✅ flushSync 성공');
         localStorage.setItem('lastLocalUpdated', nowIso);
         _releaseOrderDeltaSnapshot(_deltaSnap); // ★ v164: 올린 id만 추적에서 제거
@@ -1032,7 +1043,7 @@ async function _flushSync() {
         if (_dirtyOrders.size || _deletedOrders.size) debouncedSync(); // 업로드 중 생긴 변경이 남았으면 이어서 처리
     }).catch(e => {
         clearInterval(_flushAbortCheck);
-        _flushSyncInProgress = false;
+        _releaseFlushSyncGuard();
         diagLog('❌ flushSync 실패', String(e && e.message || e));
         // 롤백 — 다음 실행 시 재시도
         _restoreVer();
@@ -1042,7 +1053,7 @@ async function _flushSync() {
     });
     } catch (e) {
         // ★ v123 fix: 업로드 시작 전 동기/await 계산 구간에서 예기치 못한 예외 발생 시 가드 해제
-        _flushSyncInProgress = false;
+        _releaseFlushSyncGuard();
         diagLog('❌ flushSync 예외', String(e && e.message || e));
     }
 }

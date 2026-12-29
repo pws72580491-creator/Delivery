@@ -296,6 +296,33 @@ async function _patchSharedOrder(wsId, orderId, patch) {
 }
 
 /**
+ * ★ v201: 거래처 이름이 바뀌면 공유(대납) 전표 캐시(_sharedOrdersCache)의 clientName도 새 이름으로 따라가게 한다.
+ *   그대로 두면 미수금 집계 키(_orderClientKey)가 '거래처 id'와 '옛 이름'으로 갈라져 같은 거래처가 두 줄로 나뉜다.
+ *   온라인이면 서버(상대 워크스페이스) 전표의 clientName 갱신도 시도한다 — 오프라인·실패 시엔 _patchSharedOrder가 대기 큐에 보관한다.
+ *   (로컬 캐시는 _patchSharedOrder의 성공·대기 경로 모두에서 새 이름을 유지한다)
+ *   반환: 이름을 바꾼 공유 전표 수
+ */
+function _renameSharedClientOrders(oldName, newName) {
+    try {
+        if (typeof _sharedOrdersCache === 'undefined' || !Array.isArray(_sharedOrdersCache)) return 0;
+        const oldT = (oldName == null ? '' : String(oldName)).trim();
+        const newT = (newName == null ? '' : String(newName)).trim();
+        if (!oldT || !newT || oldT === newT) return 0;
+        const affected = _sharedOrdersCache.filter(o => o && String(o.clientName || '').trim() === oldT);
+        affected.forEach(o => {
+            o.clientName = newT;
+            const wsId = o._sharedWsId;
+            if (!wsId || typeof _patchSharedOrder !== 'function') return;
+            try {
+                // 온라인이면 서버 clientName 갱신. 실패(충돌·권한 오류)해도 로컬 캐시는 새 이름으로 통합된 상태를 유지한다.
+                Promise.resolve(_patchSharedOrder(wsId, o.id, { clientName: newT })).catch(() => {});
+            } catch (e) { /* 개별 실패는 다른 전표에 전파하지 않음 */ }
+        });
+        return affected.length;
+    } catch (e) { return 0; }
+}
+
+/**
  * orders 또는 _sharedOrdersCache에서 전표 ID로 전표를 찾아 반환
  * @returns {{ order, isShared, sharedWsId }}
  */
