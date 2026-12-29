@@ -293,18 +293,39 @@ let _clientRenameAliases = (() => {
 function _saveClientRenameAliases() {
     try { localStorage.setItem('delivClientRenameAliases', JSON.stringify(_clientRenameAliases)); } catch (e) {}
 }
+// ★ v206: 별칭은 거래처 정보(c.aliases)에 저장해 동기화·백업에 함께 실린다. localStorage 값은 v205 기록 읽기용.
 function _rememberClientRenameAlias(oldName, clientId) {
-    const o = (oldName == null ? '' : String(oldName)).trim();
-    if (!o) return;
-    if (clientId) _clientRenameAliases[o] = String(clientId);
-    else delete _clientRenameAliases[o];
+    const n = (oldName == null ? '' : String(oldName)).trim();
+    if (!n) return;
+    const now = new Date().toISOString();
+    (Array.isArray(clients) ? clients : []).forEach(c => {
+        const cur = Array.isArray(c.aliases) ? c.aliases : [];
+        const mine = String(c.id) === String(clientId);
+        if (cur.includes(n) === mine) return;
+        c.aliases = mine ? [...cur, n] : cur.filter(x => x !== n);
+        c.updatedAt = now;
+    });
+    if (clientId) _clientRenameAliases[n] = String(clientId);   // ★ v207: 이 기기의 사본
+    else delete _clientRenameAliases[n];
     _saveClientRenameAliases();
 }
 function _clientRenameAliasId(name) {
     const n = (name == null ? '' : String(name)).trim();
     if (!n) return '';
-    const id = _clientRenameAliases[n];
-    return id ? String(id) : '';
+    const c = (typeof clients !== 'undefined' && Array.isArray(clients))
+        ? clients.find(cl => cl && Array.isArray(cl.aliases) && cl.aliases.includes(n)) : null;
+    if (c) return String(c.id);
+    return _clientRenameAliases[n] ? String(_clientRenameAliases[n]) : '';
+}
+// ★ v206: v205가 이 기기에만 저장한 별칭을 거래처 정보로 옮긴다 (동기화 연결 시에는 최초 수신 후에만)
+function _migrateClientAliases() {
+    if (localStorage.getItem('workspaceId') && !_initialLoadDone) return;
+    // ★ v207: 구버전 기기·옛 백업이 지운 별칭만 복구. 다른 거래처로 옮겨진 별칭은 그대로 둔다.
+    const old = Object.entries(_clientRenameAliases).filter(([n, id]) =>
+        clients.some(c => String(c.id) === String(id)) && !clients.some(c => Array.isArray(c.aliases) && c.aliases.includes(n)));
+    if (!old.length) return;
+    old.forEach(([n, id]) => _rememberClientRenameAlias(n, id));
+    saveData();
 }
 
 // ★ v195: 거래처 집계 키 — 내 전표(clientId 있음)와 내가 대납한 공유 전표(clientId 없음)를 같은 거래처로 묶는다.
@@ -346,7 +367,9 @@ function _clientDisplayName(key, fallback) {
 function _clientAliasNames(clientId) {
     const id = (clientId == null ? '' : String(clientId));
     if (!id) return [];
-    return Object.keys(_clientRenameAliases || {}).filter(n => String(_clientRenameAliases[n]) === id);
+    const c = clients.find(cl => cl && String(cl.id) === id);
+    const local = Object.keys(_clientRenameAliases || {}).filter(n => String(_clientRenameAliases[n]) === id);
+    return [...new Set([...((c && c.aliases) || []), ...local])];
 }
 
 // ★ v205: 전표가 거래처 이름(화면에서 누른 현재 이름, 또는 옛 이름)에 해당하는지 — 개명 별칭이 걸린 공유(대납) 전표도

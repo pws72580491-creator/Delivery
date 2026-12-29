@@ -98,10 +98,13 @@ function editClient(id) {
 async function _confirmAndDeleteClient(id, wrapEl) {
     const c = clients.find(c => c.id === id);
     if (!c) return false;
-    const hasOrders = orders.some(o => o.clientId === id);
-    const msg = hasOrders
+    // ★ v207: 대납 공유 전표(개명 전 이름 포함)까지 내역·미수에 반영
+    const mine = _myAllOrders().filter(o => o.clientId === id || _orderClientKey(o) === id);
+    const unpaid = mine.filter(o => !o.isPaid).reduce((s, o) => s + o.total - (o.paidAmount || 0), 0);
+    let msg = mine.length
         ? `'${c.name}'은 납품 내역이 있습니다.\n삭제할까요? (납품 내역은 유지됩니다)`
         : `'${c.name}'을 삭제할까요?`;
+    if (unpaid > 0) msg = `⚠️ 미수금 ${fmt(unpaid)}원이 남아 있습니다.\n\n` + msg;
     if (!await customConfirm(msg)) return false;
     const _doDelete = () => {
         clients = clients.filter(c => c.id !== id);
@@ -194,7 +197,7 @@ function _clientCardHTML(c, statsMap, q) {
     if (unpaidAmt > 0) {
         const today = todayKST();
         _myAllOrders().forEach(o => {
-            if ((o.clientId === c.id || o.clientName === c.name) && !o.isPaid) {
+            if ((o.clientId === c.id || _orderClientKey(o) === c.id) && !o.isPaid) { // ★ v206: 개명 전 이름의 공유 전표 포함
                 const days = Math.floor((new Date(today) - new Date(o.date)) / 86400000);
                 if (days > maxAgeDays) maxAgeDays = days;
             }
@@ -211,12 +214,13 @@ function _clientCardHTML(c, statsMap, q) {
 
     // ── 오늘 납품한 거래처만: 가장 최근 메모 뱃지 ──
     const _todayStr = todayKST();
+    // ★ v207: 집계 키(_orderClientKey)로 맞춰 개명 전 옛 이름의 공유 전표·메모도 표시
     const _hasTodayOrder = _myAllOrders().some(o =>
-        o.clientName === c.name && o.date === _todayStr);
+        _orderClientKey(o) === c.id && o.date === _todayStr);
     let lastMemoHtml = '';
     if (_hasTodayOrder) {
         const _lastMemo = _myAllOrders()
-            .filter(o => o.clientName === c.name && o.note && o.note.trim())
+            .filter(o => _orderClientKey(o) === c.id && o.note && o.note.trim())
             .sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.id || '').localeCompare(a.id || ''))
             [0];
         if (_lastMemo) {
@@ -271,7 +275,7 @@ function quickDeliver(id, name) {
         // 미수금 힌트 표시
         const hint = document.getElementById('clientUnpaidHint');
         if (hint) {
-            const unpaidOrders = _myAllOrders().filter(o => (o.clientId === id || o.clientName === name) && !o.isPaid);
+            const unpaidOrders = _myAllOrders().filter(o => (o.clientId === id || _orderClientKey(o) === id || (o.clientId && o.clientName === name)) && !o.isPaid);
             const unpaidAmt = unpaidOrders.reduce((s,o)=>s+o.total-(o.paidAmount||0), 0);
             if (unpaidAmt > 0) {
                 hint.textContent = `💸 현재 미수금: ${fmt(unpaidAmt)}원 (${unpaidOrders.length}건)`;

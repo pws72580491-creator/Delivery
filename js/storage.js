@@ -205,6 +205,7 @@ function _minifyClient(c) {
     if (c.phone)     r.phone     = c.phone;
     if (c.address)   r.address   = c.address;
     if (c.note)      r.note      = c.note;
+    if (Array.isArray(c.aliases) && c.aliases.length) r.aliases = c.aliases; // ★ v206: 개명 전 이름
     if (c.isHidden)  r.isHidden  = true;   // true일 때만 저장 (false는 기본값이므로 생략)
     // ★ v146: 거래처별 "최근 품목 추천"에서 제거한 품목명 목록 (비어있으면 생략, 용량 절약)
     if (Array.isArray(c.removedItems) && c.removedItems.length) r.removedItems = c.removedItems;
