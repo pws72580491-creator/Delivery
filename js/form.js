@@ -65,15 +65,12 @@ function recalcStockFromOrders(silent = false) {
         const missing = +(delta - logged).toFixed(6);
         // 부호가 반대이거나 전표 합계보다 큰 보정은 하지 않는다 (삭제·수동 조정한 것을 되돌리지 않기 위해)
         if (missing === 0 || Math.sign(missing) !== Math.sign(delta) || Math.abs(missing) > Math.abs(delta)) return;
-        // ★ v198: 새 필드(capped/requested)가 없는 과거 차감 로그 중 '재고가 0에 막혀 끝난' 차감 로그가 있으면
-        //   이미 처리 시도된(재고 0에 걸려 일부만 차감된) 전표로 보고 추가 차감(이중 차감)을 하지 않는다. (과거 로그 안전장치)
-        const hasLegacyCappedLog = missing < 0 && logs.some(l =>
-            (l.type === 'auto' || l.type === 'edit_adj') &&
-            (l.originalDate || l.date) === today && _clientMatch(l) &&
-            l.capped !== true && l.requested == null &&
-            Number(l.before) > 0 && Number(l.after) === 0 && (Number(l.qty) || 0) < 0
-        );
-        if (hasLegacyCappedLog) return;
+        // ★ v200: v198에 넣었던 '과거 차감 로그(before>0 · after=0)면 재고 0에 막힌 전표' 휴리스틱을 제거했다.
+        //   정상 소진(재고 10 → 10개 납품 → 0)도 이 조건에 걸려, 같은 거래처 누락분(5개)을 재계산해도
+        //   영원히 차감되지 않았다(20개 입고 후 재계산 → 15개가 돼야 하는데 20개 그대로).
+        //   v1.9.8부터는 실제 부족 차감 시 전표 품목 it.deducted와 로그 capped/requested가 명시적으로 남고,
+        //   위 effQty가 이미 it.deducted 기준 실제 차감량만 요구하므로 정상 소진과 부분 차감을 정확히 구분한다.
+        //   (it.deducted가 있는 부분 차감 이중 차감 방지는 그대로 유지된다)
         const before = si.qty;
         si.qty = Math.max(0, +(before + missing).toFixed(6));
         const actual = +(si.qty - before).toFixed(6);

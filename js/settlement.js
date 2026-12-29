@@ -1285,14 +1285,29 @@ function _payEditPrefillAmount(o) {
     return o.paidAmount || 0;
 }
 
-// ★ v198: 혼합결제 전표의 금액을 명시적으로 바꿀 때 이체/현금 구성을 새 금액 비율로 맞춘다.
-function _scalePaidMethodDetail(detail, newTotal) {
-    if (!detail) return null;
-    const t = detail.transfer || 0, c = detail.cash || 0;
-    const old = t + c;
-    if (old <= 0 || newTotal <= 0) return null;
-    const nt = Math.round(newTotal * t / old);
-    return { transfer: nt, cash: newTotal - nt };
+// ★ v200: 수금 수정 모달의 혼합결제 이체·현금 직접 입력 도우미.
+//   · 이체·현금 칸을 고치면 수정할 수금액(peAmount)을 그 합계로 맞춘다(직관적 연동).
+//   · peAmount를 직접 고치면 합계가 달라진 상태를 안내만 하고, 저장 시 검증으로 차단한다.
+//   · 혼합결제 전표 금액을 바꿀 때 예전처럼 비율로 자동 배분하지 않는다(v1.9.8 _scalePaidMethodDetail 제거).
+function syncPayEditMixed() {
+    if (_getPayMethod('pe') !== 'mixed') { _updatePayEditMixedHint(); return; }
+    const t = _moneyVal('peMixedTransfer');
+    const c = _moneyVal('peMixedCash');
+    _setMoneyVal('peAmount', t + c);
+    _updatePayEditMixedHint();
+}
+function _updatePayEditMixedHint() {
+    const hint = document.getElementById('peMixedHint');
+    if (!hint) return;
+    const mi = document.getElementById('peMixedInputs');
+    if (mi && mi.style.display === 'none') { hint.innerHTML = ''; return; }
+    const t   = _moneyVal('peMixedTransfer');
+    const c   = _moneyVal('peMixedCash');
+    const sum = t + c;
+    const amt = _moneyVal('peAmount');
+    hint.innerHTML = `🏦 이체 ${fmt(t)}원 + 💵 현금 ${fmt(c)}원 = <strong>${fmt(sum)}원</strong> ` +
+        (sum === amt ? '<span style="color:var(--green);">✅ 수정할 수금액과 같습니다</span>'
+                     : `<span style="color:var(--red);">⚠ 수정할 수금액 ${fmt(amt)}원과 ${fmt(Math.abs(amt - sum))}원 다릅니다</span>`);
 }
 
 // ★ v197: 수금 메모(결제일 등) 이어 붙이기 — 부분 수금을 여러 번 해도 이전 결제 메모를 덮어쓰지 않고 보존한다.
@@ -1521,6 +1536,13 @@ function selectPayMethod(prefix, method, btn) {
         }
         const sheet = document.getElementById('partialPayModal')?.querySelector('.modal-sheet');
         if (sheet) setTimeout(() => sheet.scrollTo({ top: sheet.scrollHeight, behavior: 'smooth' }), 80);
+    }
+    // ★ v200: pe(수금 수정) 모달: 혼합결제를 선택하면 이체·현금 직접 입력 칸을 보여 주고,
+    //   단일 방법으로 바꾸면 숨긴다.
+    if (prefix === 'pe') {
+        const mixedInputs = document.getElementById('peMixedInputs');
+        if (mixedInputs) mixedInputs.style.display = method === 'mixed' ? '' : 'none';
+        _updatePayEditMixedHint();
     }
 }
 
@@ -1801,7 +1823,7 @@ function openPayEdit(orderId, clientName, month) {
             if (isMixedPaid) {
                 const d = o.paidMethodDetail;
                 const mixedTxt = d ? ` (🏦 이체 ${fmt(d.transfer || 0)}원 + 💵 현금 ${fmt(d.cash || 0)}원)` : '';
-                lines.push(`💳 혼합결제 전표${mixedTxt} — 방법을 바꾸지 않으면 이 구성이 그대로 유지됩니다.`);
+                lines.push(`💳 혼합결제 전표${mixedTxt} — 금액을 바꾸면 아래에서 이체·현금 금액을 직접 입력합니다. 방법을 바꾸지 않으면 이 구성이 그대로 유지됩니다.`);
             }
         }
         if (lines.length) {
@@ -1834,7 +1856,7 @@ function openPayEdit(orderId, clientName, month) {
     const quickEl = document.getElementById('peQuickBtns');
     quickEl.innerHTML = isReturnOrder ? '' : btns.slice(0, 5).map(b =>
         `<button type="button" class="chip" style="font-size:11px;padding:5px 10px;"
-         onclick="_setMoneyVal('peAmount',${b.val});">${b.label}</button>`
+         onclick="_setMoneyVal('peAmount',${b.val});_updatePayEditMixedHint();">${b.label}</button>`
     ).join('');
     quickEl.style.display = isReturnOrder ? 'none' : '';
 
@@ -1851,10 +1873,26 @@ function openPayEdit(orderId, clientName, month) {
             mixedBtn.style.display = 'none';
         }
     }
+    // ★ v200: 혼합결제 전표면 이체·현금 직접 입력 칸을 보여 주고 기존 구성으로 프리필한다.
+    //   (금액을 바꿀 때 비율 자동 분배하지 않고 받은 돈 그대로 이체·현금을 입력하게 한다)
+    const mixedInputs = document.getElementById('peMixedInputs');
+    if (mixedInputs) {
+        if (isMixedPaid && !isReturnOrder) {
+            const d = o.paidMethodDetail || {};
+            _setMoneyVal('peMixedTransfer', Number(d.transfer) || 0);
+            _setMoneyVal('peMixedCash',     Number(d.cash) || 0);
+            mixedInputs.style.display = '';
+        } else {
+            mixedInputs.style.display = 'none';
+            const tf = document.getElementById('peMixedTransfer'); if (tf) tf.value = '';
+            const cf = document.getElementById('peMixedCash');     if (cf) cf.value = '';
+        }
+    }
     document.querySelectorAll('#peMethodGroup .pay-method-btn').forEach(b => { b.disabled = isReturnOrder; });
 
     // statementModal 위에 표시
     _setPayMethod('pe', isReturnOrder ? 'cash' : (isMixedPaid ? 'mixed' : (o.paidMethod || 'cash')));
+    _updatePayEditMixedHint();
     openModal('payEditModal');
     if (!isReturnOrder) setTimeout(() => document.getElementById('peAmount').focus(), 80);
 }
@@ -1925,12 +1963,30 @@ function confirmPayEdit() {
     const method = methodRaw === 'mixed' ? 'mixed' : (methodRaw || 'cash');
     const methodChanged = method !== origMethod;
 
+    // ★ v200: 혼합결제 직접 입력값(이체·현금) — 비율 자동 분배 대신 입력한 구성을 그대로 저장한다.
+    const mixedTransfer = _moneyVal('peMixedTransfer');
+    const mixedCash     = _moneyVal('peMixedCash');
+    const mixedSum      = mixedTransfer + mixedCash;
+    const _mixedSumError = () => toast(
+        '❗ 이체 + 현금 합계가 수정할 수금액과 같아야 합니다 (이체 ' + fmt(mixedTransfer) + '원 + 현금 ' + fmt(mixedCash) +
+        '원 = ' + fmt(mixedSum) + '원 / 수정할 수금액 ' + fmt(amount) + '원)', 'var(--red)', 4000);
+
     let patch, toastMsg, isCancel = false;
 
     // ★ v198: 금액을 바꾸지 않았으면 — 메모만 고쳐 저장할 때 discount·paidMethod·paidMethodDetail·paidAt·paidAmount 를
     //   절대 건드리지 않는다. (할인완납 전표는 실수령액 프리필 그대로 저장 시 할인·완납·수금일 유지,
     //   혼합결제 전표는 방법을 안 바꾸면 'mixed'와 이체/현금 구성 유지)
     if (amountUnchanged && !_forceCancel) {
+        // ★ v200: 금액은 그대로인데 혼합결제 구성(이체/현금)만 바꿨으면 입력한 구성을 그대로 저장
+        const origT = Number((o.paidMethodDetail || {}).transfer) || 0;
+        const origC = Number((o.paidMethodDetail || {}).cash) || 0;
+        const mixedOnlyChanged = !methodChanged && method === 'mixed' && (mixedTransfer !== origT || mixedCash !== origC);
+        if (mixedOnlyChanged) {
+            if (mixedSum !== amount) { _mixedSumError(); return; }
+            patch = { paidMethod: 'mixed', paidMethodDetail: { transfer: mixedTransfer, cash: mixedCash },
+                      crmControlled: null, paidNote: note || null };
+            toastMsg = '💳 혼합결제 구성이 수정되었습니다 (🏦 이체 ' + fmt(mixedTransfer) + '원 + 💵 현금 ' + fmt(mixedCash) + '원)';
+        } else {
         patch = { paidNote: note || null };
         if (methodChanged) {
             patch.crmControlled = null; // 납품앱 직접 결제 수정 → CRM 우선권 해제
@@ -1939,6 +1995,7 @@ function confirmPayEdit() {
             toastMsg = '💚 ' + _methodLabel(method) + '로 수정됨' + (o.isPaid ? ' (금액 유지)' : '');
         } else {
             toastMsg = note ? '💳 수금 메모 저장됨' : '💳 수금 메모가 지워졌습니다';
+        }
         }
     } else if (amount === 0) {
         // 수금 취소(미수로 되돌리기) — 금액을 0으로 바꾸거나 🗑 수금취소를 누른 경우
@@ -1950,14 +2007,19 @@ function confirmPayEdit() {
         // ★ v151 fix + v198: 금액을 명시적으로 바꾼 경우에만 할인 초기화(discount:null) 후 재계산한다.
         //   · 이미 paidAt 이 있던 전표는 기존 paidAt 유지 (금액 0 → 양수로 새로 입금될 때만 현재 시각)
         //   · CRM 결제 전표(crmControlled:true) 부분 금액 수정에도 crmControlled:null 포함 (CRM 우선권 해제)
-        //   · 혼합 유지 시 이체/현금 구성은 새 금액 비율로 맞추고, 단일 방법이면 paidMethodDetail:null
+        //   · ★ v200: 혼합 유지 시 이체/현금을 비율로 자동 분배하지 않고 직접 입력한 금액을 그대로 저장한다.
+        //     합계가 수정할 수금액과 다르면 토스트로 안내하고 저장을 막는다(실수 방지).
         const wasZero = !(o.paidAmount > 0);
         const paidAtVal = wasZero ? new Date().toISOString() : (o.paidAt || new Date().toISOString());
         const newIsPaid = amount >= o.total;
         const newPaid = newIsPaid ? o.total : amount;
         if (method === 'mixed') {
+            if (amount > o.total) {
+                return toast('❗ 혼합결제 금액이 전표 금액(' + fmt(o.total) + '원)보다 큽니다 — 이체·현금 합계를 전표 금액 이하로 입력하세요', 'var(--red)', 4000);
+            }
+            if (mixedSum !== amount) { _mixedSumError(); return; }
             patch = { paidAmount: newPaid, isPaid: newIsPaid, paidAt: paidAtVal, paidMethod: 'mixed',
-                      paidMethodDetail: _scalePaidMethodDetail(o.paidMethodDetail, newPaid),
+                      paidMethodDetail: { transfer: mixedTransfer, cash: mixedCash },
                       crmControlled: null, discount: null };
         } else {
             patch = { paidAmount: newPaid, isPaid: newIsPaid, paidAt: paidAtVal, paidMethod: method,

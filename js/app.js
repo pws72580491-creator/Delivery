@@ -706,12 +706,11 @@ function openMemoDetail(clientName) {
             // ★ v197: 수금 메모(paidNote)는 결제 기록이라 일반 메모처럼 지우지 않는다.
             //   · 일반 메모가 있으면 🗑️ 버튼은 일반 메모만 삭제(수금 메모는 보존)
             //   · 수금 메모만 있으면 🗑️ 대신 ✏️ 수금 수정 버튼으로 수금 수정 모달에 연결
-            //   ★ v199: 반품/회수 전표(isReturn)는 메모 모아보기에서 ✏️ 수금 수정 버튼을 숨긴다
-            //     (수금 금액·방법을 바꿀 수 없고 수금 메모만 편집하는 전표라 일반 수금 수정 동선과 혼동됨).
-            //     반품 전표의 수금 메모는 내역·상세의 수금 수정에서 그대로 편집할 수 있다.
+            //   ★ v200: 반품/회수 전표(isReturn)의 수금 메모도 여기서 ✏️로 바로 수정할 수 있다
+            //     (이 목록에 들어온 전표는 hasPaid — 수금 메모가 있다. openPayEdit가 반품은 메모만 편집 모드로 보호)
             const actionBtn = hasNote
                 ? `<button class="memo-delete-btn" onclick="deleteMemoById('${escapeAttr(o.id)}')" title="${hasPaid ? '일반 메모만 삭제 (💳 수금 메모는 보존)' : '메모 삭제'}">🗑️</button>`
-                : o.isReturn ? '' : `<button class="memo-delete-btn" onclick="openPayEditFromMemo('${escapeAttr(o.id)}')" title="수금 수정에서 변경">✏️</button>`;
+                : `<button class="memo-delete-btn" onclick="openPayEditFromMemo('${escapeAttr(o.id)}')" title="${o.isReturn ? '수금 메모 수정' : '수금 수정에서 변경'}">✏️</button>`;
             return `<div class="memo-detail-item priority-${memoPriorityLevel(o)}" id="mdi-${escapeAttr(o.id)}">
                 <div class="memo-detail-header">
                     <div class="memo-detail-date">📅 ${escapeHtml(o.date)}</div>

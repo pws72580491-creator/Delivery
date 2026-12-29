@@ -1409,8 +1409,13 @@ function showOrderDetail(id) {
     const payDetailHtml = (paidNoteTxtDetail || payMetaDetail.length)
         ? `<div class="order-paid-note detail">${payMetaDetail.length ? `<div style="color:var(--text2);"><strong>💳 수금:</strong> ${escapeHtml(payMetaDetail.join(' · '))}</div>` : ''}${paidNoteTxtDetail ? `<div><strong>💳 수금 메모:</strong> ${escapeHtml(paidNoteTxtDetail)}</div>` : ''}</div>` : '';
     // 수금 기록이 있는 전표(완납·부분·할인완납)는 상세에서 바로 수금 수정으로 이동 (공유 전표도 openPayEdit가 처리)
-    const payEditBtnDetail = (!o.isReturn && (o.isPaid || (o.paidAmount || 0) > 0 || paidNoteTxtDetail))
-        ? `<button class="btn btn-ghost btn-sm" onclick="closeModal('detailModal');openPayEdit('${escapeAttr(o.id)}','${escapeAttr(o.clientName||'')}','${escapeAttr(String(o.date||'').slice(0,7))}')">✏️ 수금 수정</button>` : '';
+    // ★ v200: 반품/회수 전표라도 수금 메모(paidNote)가 적혀 있으면 '✏️ 수금 메모 수정' 버튼으로 수정·삭제할 길을 만든다.
+    //   (openPayEdit는 반품 전표를 금액·방법 비활성·메모만 편집 모드로 보호한다. 수금 메모가 없는 반품은 버튼을 숨김)
+    const payEditBtnDetail = o.isReturn
+        ? (paidNoteTxtDetail
+            ? `<button class="btn btn-ghost btn-sm" onclick="closeModal('detailModal');openPayEdit('${escapeAttr(o.id)}','${escapeAttr(o.clientName||'')}','${escapeAttr(String(o.date||'').slice(0,7))}')">✏️ 수금 메모 수정</button>` : '')
+        : ((o.isPaid || (o.paidAmount || 0) > 0 || paidNoteTxtDetail)
+            ? `<button class="btn btn-ghost btn-sm" onclick="closeModal('detailModal');openPayEdit('${escapeAttr(o.id)}','${escapeAttr(o.clientName||'')}','${escapeAttr(String(o.date||'').slice(0,7))}')">✏️ 수금 수정</button>` : '');
     document.getElementById('detailContent').innerHTML = `
         <div style="margin-bottom:14px;">
             <div style="font-size:18px;font-weight:700;margin-bottom:4px;">${escapeHtml(o.clientName||'(없음)')}${sharedBadgeDetail}${returnBadgeDetail}</div>
