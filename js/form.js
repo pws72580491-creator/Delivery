@@ -54,15 +54,27 @@ function _renameClientStockLogs(oldName, newName) {
 //   날짜만 바꾸면 같은 납품을 오늘 것으로 보고 다시 차감(이중 차감)하게 된다.
 // ★ v203: 예전에는 (거래처 이름 + 옛 날짜)으로만 매칭해서, 같은 날 같은 거래처 전표가 2건이면 1건만 옮겨도
 //   두 건의 이력이 모두 이동 → 🔄 재계산이 남은 1건을 못 찾아 다시 차감(이중 차감)했다.
-//   이제 이력마다 orderId를 기록하고:
+//   이력마다 orderId를 기록하고:
 //     ① orderId가 있는 이력은 같은 orderId인 것만 정확히 이동한다.
-//     ② orderId가 없는 과거 이력(v2.0.2 이하)은 같은 날·같은 거래처의 전표가 1건뿐일 때만 안전하게 이동한다
-//        (2건 이상이면 어느 전표의 이력인지 알 수 없으므로 함부로 옮기지 않는다 — 재계산과 어긋나지 않게).
-//   호환: 첫 인자는 거래처 이름(문자열, 기존 시그니처) 또는 전표 객체({clientName, id}) 모두 허용.
-//   반환: 옮긴 로그 수
+//     ② orderId가 없는 과거 이력(v2.0.2 이하)은 같은 날·같은 거래처의 전표가 1건뿐이면 전부 이동한다.
+// ★ v204: 같은 날·같은 거래처 전표가 2건 이상이면 ①의 orderId 이력은 그대로 두고, orderId 없는 과거 이력만
+//   '옮기는 전표의 품목별 재고 변화량'만큼 수량 분할해 옮긴다(첨부본 로직 통합):
+//     · 형제 전표에 없는 품목 → 그 품목의 과거 이력 전부 이동.
+//     · 형제 전표에 있는 품목 → 같은 부호(납품 −, 반품 +)의 과거 이력 중 수량이 딱 맞는 이력부터 골라
+//       합계가 옮기는 전표의 변화량(rest)이 될 때까지 이동. 한 이력이 남은 몫보다 크면 한 줄을
+//       '옮길 몫(qty: rest, originalDate: newDate)'과 '남길 몫(qty: q - rest, 기존 originalDate)'으로 나눈다.
+//       before/after는 원본 그대로 두고 qty만 분할하며, 분할 조각에 capped/requested 표시는 옮기지 않는다.
+//       (①에서 같은 orderId 이력이 이미 옮겨졌으면 그만큼을 빼고 남은 몫만 과거 이력에서 당긴다 —
+//        새 전표(orderId 이력)와 과거 전표가 같은 날 섞여 있을 때 과거 이력을 이중으로 옮기지 않게.)
+//   안전장치: 재고에 반영되지 않는 전표(isVoid·delegatedBy·isReturn&&noStock)는 이력 무변경,
+//     첫 인자가 문자열(기존 시그니처)이면 같은 날 전표 2건 이상일 때 과거 이력은 건드리지 않는다.
+//     옮기는 전표의 품목은 수정 전 상태(o.items)를 읽는다(history.js가 o.items를 바꾸기 전에 호출).
+//   호환: 첫 인자는 거래처 이름(문자열, 기존 시그니처) 또는 전표 객체({clientName, id, items}) 모두 허용.
+//   반환: 옮긴 로그 수(분할로 새로 옮긴 줄도 1건으로 센다)
 function _moveOrderStockLogDate(orderOrClient, oldDate, newDate, orderId) {
-    let c, oid;
+    let c, oid, movingOrder = null;
     if (orderOrClient && typeof orderOrClient === 'object') {
+        movingOrder = orderOrClient;
         c = (orderOrClient.clientName == null ? '' : String(orderOrClient.clientName)).trim();
         oid = (orderId != null && orderId !== '') ? String(orderId)
              : (orderOrClient.id != null ? String(orderOrClient.id) : '');
@@ -72,34 +84,91 @@ function _moveOrderStockLogDate(orderOrClient, oldDate, newDate, orderId) {
     }
     if (!c || !oldDate || !newDate || oldDate === newDate) return 0;
     const oidS = oid ? String(oid) : '';
-    // 같은 날·같은 거래처의 '재고에 반영되는' 내 전표 수 — orderId 없는 과거 이력은 1건일 때만 옮긴다
+    // ★ v204: 재고에 반영되지 않는 전표(타인거래·대납·재고 미반영 회수)는 재고 이력에 손대지 않는다
+    if (movingOrder && (movingOrder.isVoid || movingOrder.delegatedBy || (movingOrder.isReturn && movingOrder.noStock))) return 0;
+    const orderList = ((typeof orders !== 'undefined' && Array.isArray(orders)) ? orders : []);
+    const _isStockOrder = o => !!(o && !o.isVoid && !o.delegatedBy && !(o.isReturn && o.noStock) && (o.items || []).length);
+    // 같은 날·같은 거래처의 '재고에 반영되는' 내 전표 수 — orderId 없는 과거 이력은 1건일 때만 전부 옮긴다
     let sameDayOrders = 0;
-    ((typeof orders !== 'undefined' && Array.isArray(orders)) ? orders : []).forEach(o => {
-        if (!o || o.isVoid || o.delegatedBy) return;
-        if (o.isReturn && o.noStock) return;
-        if (!(o.items || []).length) return;
+    orderList.forEach(o => {
+        if (!_isStockOrder(o)) return;
         if (o.date !== oldDate) return;
         if (String(o.clientName || '').trim() !== c) return;
         sameDayOrders++;
     });
+    const stockList = (typeof stockItems !== 'undefined' && Array.isArray(stockItems)) ? stockItems : [];
+    // 수량 분할은 전표 객체(items 포함)로 불렸을 때만 — 문자열 시그니처 호환
+    const canSplit = !!(movingOrder && Array.isArray(movingOrder.items) && movingOrder.items.length);
+    // 형제 전표 — 같은 날·같은 거래처의 재고 반영 전표 중 옮기는 전표를 제외한 것
+    const siblings = (canSplit && sameDayOrders > 1)
+        ? orderList.filter(o => o !== movingOrder && _isStockOrder(o) && o.date === oldDate && String(o.clientName || '').trim() === c)
+        : [];
+    const r6 = v => Math.round(v * 1e6) / 1e6;
     let n = 0;
-    (typeof stockItems !== 'undefined' ? stockItems : []).forEach(si => {
-        ((si && si.log) || []).forEach(l => {
+    stockList.forEach(si => {
+        const log = (si && si.log) || [];
+        if (!log.length) return;
+        // ① orderId가 기록된 이력 — 이 전표(orderId)의 이력만 이동 (v203 규칙 그대로)
+        let movedOid = 0;
+        log.forEach(l => {
             if (!l) return;
             if ((l.originalDate || l.date) !== oldDate) return;
             if (l.type !== 'auto' && l.type !== 'in' && l.type !== 'edit_adj' && l.type !== 'restore') return;
-            const r = l.reason || '';
-            if (l.orderId != null && l.orderId !== '') {
-                // ① orderId가 기록된 이력 — 이 전표(orderId)의 이력만 이동
-                if (!oidS || String(l.orderId) !== oidS) return;
-            } else {
-                // ② orderId가 없는 과거 이력 — 같은 날·같은 거래처 전표가 1건일 때만 이동
-                if (sameDayOrders > 1) return;
-                if (!(r.includes('(' + c + ')') || r.includes('(' + c + '·'))) return;
-            }
+            if (!(l.orderId != null && l.orderId !== '')) return;
+            if (!oidS || String(l.orderId) !== oidS) return;
             l.originalDate = newDate;
+            movedOid = r6(movedOid + (Number(l.qty) || 0));
             n++;
         });
+        // ② orderId가 없는 과거 이력 — 거래처 이름이 사유에 적힌 이력
+        const mine = log.filter(l => {
+            if (!l) return false;
+            if ((l.originalDate || l.date) !== oldDate) return false;
+            if (l.type !== 'auto' && l.type !== 'in' && l.type !== 'edit_adj' && l.type !== 'restore') return false;
+            if (l.orderId != null && l.orderId !== '') return false;   // ①에서 처리
+            const r = l.reason || '';
+            return r.includes('(' + c + ')') || r.includes('(' + c + '·');
+        });
+        if (!mine.length) return;
+        if (sameDayOrders <= 1) {
+            // v203: 같은 날 전표가 1건뿐이면 어느 전표의 이력인지 분명 — 전부 이동
+            mine.forEach(l => { l.originalDate = newDate; n++; });
+            return;
+        }
+        if (!canSplit) return;   // 문자열 호출 + 같은 날 2건 이상 → 안전하게 건너뜀
+        const same = it => !!it && findStockByName(it.name) === si;
+        if (!siblings.some(o => (o.items || []).some(same))) {
+            // 이 품목을 가진 형제 전표가 없으면 — 이 품목의 과거 이력은 전부 이 전표 몫
+            mine.forEach(l => { l.originalDate = newDate; n++; });
+            return;
+        }
+        // 옮기는 전표가 옛 날짜에 반영한 이 품목의 재고 변화량 (납품 −, 반품 +; 부분 차감 deducted 반영)
+        // ★ v204: ①에서 같은 orderId 이력을 이미 옮겼으면 그만큼 빼고 남은 몫만 과거 이력에서 당긴다
+        //   (수량을 늘린 수정보정 − 이력이 섞이면 남은 몫이 전표 변화량보다 커질 수 있어, 부호가 뒤집힐 때만 건너뜀)
+        const fullChange = r6(-(movingOrder.items || []).filter(same).reduce((s, it) => s + _itemStockQty(it), 0));
+        let rest = r6(fullChange - movedOid);
+        if (!rest || Math.sign(rest) !== Math.sign(fullChange)) return;
+        // 같은 부호의 과거 이력만 — 수량이 딱 맞는 이력 우선
+        const target = rest;
+        const pool = mine.filter(l => Math.sign(Number(l.qty) || 0) === Math.sign(rest));
+        pool.sort((a, b) => (Number(b.qty) === target) - (Number(a.qty) === target));
+        for (const l of pool) {
+            if (!rest) break;
+            const q = Number(l.qty) || 0;
+            if (Math.abs(q) <= Math.abs(rest)) {
+                l.originalDate = newDate;
+                rest = r6(rest - q);
+                n++;
+            } else {
+                // 한 줄을 옮길 몫과 남길 몫으로 분할 — before/after·원본 날짜는 그대로 두고 qty만 나눈다
+                const moved = { ...l, qty: rest, originalDate: newDate };
+                delete moved.capped; delete moved.requested;   // 분할 조각은 원래의 capped 이벤트가 아니다
+                log.splice(log.indexOf(l) + 1, 0, moved);
+                l.qty = r6(q - rest);
+                rest = 0;
+                n++;
+            }
+        }
     });
     return n;
 }
