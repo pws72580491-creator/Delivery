@@ -28,7 +28,8 @@ function saveClient() {
                 if (typeof _renameMySharedClient === 'function') _renameMySharedClient(oldName, name);
                 // ★ v201: 재고 이력 사유의 '(옛이름)'도 새 이름으로 — 안 바꾸면 🔄 재고 재계산이 이미 차감된 납품을 또 차감한다
                 if (typeof _renameClientStockLogs === 'function') _renameClientStockLogs(oldName, name);
-                // ★ v201: 공유(대납) 전표 캐시의 clientName도 새 이름으로 — 미수금 집계 키가 갈라지지 않게(서버 갱신도 시도)
+                // ★ v203: 상대방 워크스페이스의 공유(대납) 전표 clientName은 바꾸지 않는다(서버 전송 0건) —
+                //   '옛 이름 → 내 거래처 id' 로컬 별칭만 기억해 미수금 집계 키가 갈라지지 않게 한다
                 if (typeof _renameSharedClientOrders === 'function') _renameSharedClientOrders(oldName, name);
                 let orderCount = 0;
                 const oldNameTrim = oldName.trim();

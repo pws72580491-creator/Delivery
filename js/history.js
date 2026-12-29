@@ -648,7 +648,7 @@ function toggleVoidOrder(id) {
             (si.log = si.log || []).unshift({
                 type: 'edit_adj', qty: actual, before, after: si.qty,
                 reason: reasonLabel + '(' + (o.clientName || '') + ')',
-                date: todayKST(), originalDate: o.date, at: new Date().toISOString()
+                date: todayKST(), originalDate: o.date, at: new Date().toISOString(), orderId: o.id   // ★ v203: 전표 id 기록(같은 날 복수 전표 날짜 이동 구분)
             });
             si.log = _trimLogByDate(si.log);
             stockAdjusted = true;
@@ -707,7 +707,7 @@ function _applyStockRestoreOnDelete(o, matched, isReturn, shared) {
         (si.log = si.log || []).unshift({
             type: 'restore', qty: si.qty - before, before, after: si.qty,
             reason: reasonPrefix + o.clientName + '·' + o.date + ')',
-            date: todayKST(), originalDate: o.date, at: new Date().toISOString()
+            date: todayKST(), originalDate: o.date, at: new Date().toISOString(), orderId: o.id   // ★ v203: 전표 id 기록
         });
         si.log = _trimLogByDate(si.log);
     });
@@ -819,7 +819,8 @@ function saveClientEditFromHistory() {
         _renameMySharedClient(oldName, newName);
         // ★ v201: 재고 이력 사유의 '(옛이름)'도 새 이름으로 — 안 바꾸면 🔄 재고 재계산이 이미 차감된 납품을 또 차감한다
         if (typeof _renameClientStockLogs === 'function') _renameClientStockLogs(oldName, newName);
-        // ★ v201: 공유(대납) 전표 캐시의 clientName도 새 이름으로 — 미수금 집계 키가 갈라지지 않게(서버 갱신도 시도)
+        // ★ v203: 상대방 워크스페이스의 공유(대납) 전표 clientName은 바꾸지 않는다(서버 전송 0건) —
+        //   '옛 이름 → 내 거래처 id' 로컬 별칭만 기억해 미수금 집계 키가 갈라지지 않게 한다
         if (typeof _renameSharedClientOrders === 'function') _renameSharedClientOrders(oldName, newName);
         // 관련 전표에 이름 일괄 반영
         let orderCount = 0;
@@ -1217,7 +1218,7 @@ async function saveOrderEdit() {
                     (si.log = si.log||[]).unshift({
                         type: 'edit_adj', qty: actual, before, after: si.qty,
                         reason: reasonLabelShared + '(' + (o.clientName||'') + ')',
-                        date: todayKST(), originalDate: date, at: new Date().toISOString() // ★ v174: 전표 날짜 기록(재고 재계산이 과거 전표 수정분을 오늘 것으로 오인하지 않도록)
+                        date: todayKST(), originalDate: date, at: new Date().toISOString(), orderId: o.id // ★ v174: 전표 날짜 기록 / ★ v203: 전표 id 기록
                     });
                     si.log = _trimLogByDate(si.log);
                 });
@@ -1306,7 +1307,7 @@ async function saveOrderEdit() {
             (si.log = si.log||[]).unshift({
                 type: logType, qty: actual, before, after: si.qty,
                 reason: reasonLabel + '(' + (o.clientName||'') + ')',
-                date: todayKST(), originalDate: date, at: new Date().toISOString() // ★ v174: 전표 날짜 기록(재고 재계산이 과거 전표 수정분을 오늘 것으로 오인하지 않도록)
+                date: todayKST(), originalDate: date, at: new Date().toISOString(), orderId: o.id // ★ v174: 전표 날짜 기록 / ★ v203: 전표 id 기록
             });
             si.log = _trimLogByDate(si.log);
         });
@@ -1326,8 +1327,9 @@ async function saveOrderEdit() {
 
     // ★ v201: 납품일자를 바꾸면 이 전표로 생긴 재고 이력의 기준 날짜(originalDate)도 새 날짜로 옮긴다.
     //   안 옮기면 🔄 재고 재계산이 '어제 차감된 납품'을 오늘 것도 다시 차감(이중 차감)한다.
+    // ★ v203: 전표 객체와 orderId를 함께 넘겨 같은 날 복수 전표 중 이 전표의 이력만 정확히 옮긴다.
     if (_beforeDate !== date && typeof _moveOrderStockLogDate === 'function') {
-        _moveOrderStockLogDate(o.clientName || '', _beforeDate, date);
+        _moveOrderStockLogDate(o, _beforeDate, date, o.id);
     }
     o.date  = date;
     o.items = items;

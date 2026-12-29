@@ -2064,9 +2064,24 @@ function confirmPayEdit() {
         const mixedOnlyChanged = !methodChanged && method === 'mixed' && (mixedTransfer !== origT || mixedCash !== origC);
         if (mixedOnlyChanged) {
             if (mixedSum !== amount) { _mixedSumError(); return; }
-            patch = { paidMethod: 'mixed', paidMethodDetail: { transfer: mixedTransfer, cash: mixedCash },
-                      crmControlled: null, paidNote: note || null };
-            toastMsg = '💳 혼합결제 구성이 수정되었습니다 (🏦 이체 ' + fmt(mixedTransfer) + '원 + 💵 현금 ' + fmt(mixedCash) + '원)';
+            // ★ v203: 혼합결제에서 한쪽을 0원으로 저장하면 단일 결제로 자동 정리한다
+            //   (둘 다 0이면 기존처럼 수금 취소 — amount === 0 분기와 같은 결과)
+            if (mixedTransfer === 0 && mixedCash === 0) {
+                patch = { paidAmount: 0, isPaid: false, paidAt: null, paidNote: null,
+                          paidMethod: null, paidMethodDetail: null, crmControlled: null, discount: null };
+                toastMsg = '🔴 수금 취소 — 미수로 변경됨';
+                isCancel = true;
+            } else if (mixedTransfer > 0 && mixedCash === 0) {
+                patch = { paidMethod: 'transfer', paidMethodDetail: null, crmControlled: null, paidNote: note || null };
+                toastMsg = '🏦 계좌이체로 정리됨 (이체 ' + fmt(mixedTransfer) + '원)';
+            } else if (mixedCash > 0 && mixedTransfer === 0) {
+                patch = { paidMethod: 'cash', paidMethodDetail: null, crmControlled: null, paidNote: note || null };
+                toastMsg = '💵 현금으로 정리됨 (현금 ' + fmt(mixedCash) + '원)';
+            } else {
+                patch = { paidMethod: 'mixed', paidMethodDetail: { transfer: mixedTransfer, cash: mixedCash },
+                          crmControlled: null, paidNote: note || null };
+                toastMsg = '💳 혼합결제 구성이 수정되었습니다 (🏦 이체 ' + fmt(mixedTransfer) + '원 + 💵 현금 ' + fmt(mixedCash) + '원)';
+            }
         } else {
         patch = { paidNote: note || null };
         if (methodChanged) {
@@ -2099,16 +2114,32 @@ function confirmPayEdit() {
                 return toast('❗ 혼합결제 금액이 전표 금액(' + fmt(o.total) + '원)보다 큽니다 — 이체·현금 합계를 전표 금액 이하로 입력하세요', 'var(--red)', 4000);
             }
             if (mixedSum !== amount) { _mixedSumError(); return; }
-            patch = { paidAmount: newPaid, isPaid: newIsPaid, paidAt: paidAtVal, paidMethod: 'mixed',
-                      paidMethodDetail: { transfer: mixedTransfer, cash: mixedCash },
-                      crmControlled: null, discount: null };
+            // ★ v203: 금액 변경 분기에서도 한쪽만 0원이면 단일 결제로 자동 정리한다
+            //   (둘 다 0인 경우는 위 합계 검증(amount > 0)에 막힌다 — 수금 취소는 amount === 0 분기)
+            if (mixedTransfer > 0 && mixedCash === 0) {
+                patch = { paidAmount: newPaid, isPaid: newIsPaid, paidAt: paidAtVal, paidMethod: 'transfer',
+                          paidMethodDetail: null, crmControlled: null, discount: null };
+                toastMsg = newIsPaid ? '💚 완납으로 수정됨 · 🏦 계좌이체로 정리됨'
+                                     : ('🏦 계좌이체로 정리됨 · ' + fmt(amount) + '원으로 수정됨');
+            } else if (mixedCash > 0 && mixedTransfer === 0) {
+                patch = { paidAmount: newPaid, isPaid: newIsPaid, paidAt: paidAtVal, paidMethod: 'cash',
+                          paidMethodDetail: null, crmControlled: null, discount: null };
+                toastMsg = newIsPaid ? '💚 완납으로 수정됨 · 💵 현금으로 정리됨'
+                                     : ('💵 현금으로 정리됨 · ' + fmt(amount) + '원으로 수정됨');
+            } else {
+                patch = { paidAmount: newPaid, isPaid: newIsPaid, paidAt: paidAtVal, paidMethod: 'mixed',
+                          paidMethodDetail: { transfer: mixedTransfer, cash: mixedCash },
+                          crmControlled: null, discount: null };
+                toastMsg = newIsPaid ? ('💚 완납으로 수정됨 · ' + _methodLabel(method))
+                                     : (_methodLabel(method) + ' ' + fmt(amount) + '원으로 수정됨');
+            }
         } else {
             patch = { paidAmount: newPaid, isPaid: newIsPaid, paidAt: paidAtVal, paidMethod: method,
                       paidMethodDetail: null, crmControlled: null, discount: null };
+            toastMsg = newIsPaid ? ('💚 완납으로 수정됨 · ' + _methodLabel(method))
+                                 : (_methodLabel(method) + ' ' + fmt(amount) + '원으로 수정됨');
         }
         patch.paidNote = note || null; // ★ v197: 수금 수정 모달은 프리필된 메모를 직접 편집하는 곳 — 비우면 지운다
-        toastMsg = newIsPaid ? ('💚 완납으로 수정됨 · ' + _methodLabel(method))
-                             : (_methodLabel(method) + ' ' + fmt(amount) + '원으로 수정됨');
     }
 
     _applyPayEditPatch(patch, toastMsg, isCancel);

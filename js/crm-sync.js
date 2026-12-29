@@ -296,29 +296,30 @@ async function _patchSharedOrder(wsId, orderId, patch) {
 }
 
 /**
- * ★ v201: 거래처 이름이 바뀌면 공유(대납) 전표 캐시(_sharedOrdersCache)의 clientName도 새 이름으로 따라가게 한다.
- *   그대로 두면 미수금 집계 키(_orderClientKey)가 '거래처 id'와 '옛 이름'으로 갈라져 같은 거래처가 두 줄로 나뉜다.
- *   온라인이면 서버(상대 워크스페이스) 전표의 clientName 갱신도 시도한다 — 오프라인·실패 시엔 _patchSharedOrder가 대기 큐에 보관한다.
- *   (로컬 캐시는 _patchSharedOrder의 성공·대기 경로 모두에서 새 이름을 유지한다)
- *   반환: 이름을 바꾼 공유 전표 수
+ * ★ v203: 거래처 이름이 바뀌어도 상대방 워크스페이스(공유 대납 전표)의 clientName은 절대 바꾸지 않는다.
+ *   v201에서는 _sharedOrdersCache의 clientName까지 새 이름으로 바꾸고 상대방 서버에 _patchSharedOrder({ clientName })까지 보냈다.
+ *   그러나 공유 전표의 clientName은 상대방 워크스페이스의 거래처 이름이다 — 상대방 거래처 목록(sharedClients)은
+ *   옛 이름 그대로라 미수금이 갈라지고, 상대방의 공유 필터(allowedNames)에 걸려 전표가 보이지 않게 될 수 있었다.
+ *   v203부터는 상대방 서버 전송(_patchSharedOrder) 0건, 공유 캐시의 clientName도 원본 그대로 둔다.
+ *   대신 '옛 이름 → 내 거래처 id' 별칭만 이 기기에 기억해(_rememberClientRenameAlias), 미수금 집계 키(_orderClientKey)가
+ *   옛 이름으로 남아 있는 공유 전표를 같은 거래처로 묶는다(로컬 집계 전용 — 서버로 보내지 않음).
+ *   반환: 옛 이름으로 남아 있는 공유 전표 수(참고용 — 아무것도 변경하지 않음)
  */
 function _renameSharedClientOrders(oldName, newName) {
     try {
-        if (typeof _sharedOrdersCache === 'undefined' || !Array.isArray(_sharedOrdersCache)) return 0;
         const oldT = (oldName == null ? '' : String(oldName)).trim();
         const newT = (newName == null ? '' : String(newName)).trim();
         if (!oldT || !newT || oldT === newT) return 0;
-        const affected = _sharedOrdersCache.filter(o => o && String(o.clientName || '').trim() === oldT);
-        affected.forEach(o => {
-            o.clientName = newT;
-            const wsId = o._sharedWsId;
-            if (!wsId || typeof _patchSharedOrder !== 'function') return;
-            try {
-                // 온라인이면 서버 clientName 갱신. 실패(충돌·권한 오류)해도 로컬 캐시는 새 이름으로 통합된 상태를 유지한다.
-                Promise.resolve(_patchSharedOrder(wsId, o.id, { clientName: newT })).catch(() => {});
-            } catch (e) { /* 개별 실패는 다른 전표에 전파하지 않음 */ }
-        });
-        return affected.length;
+        const affected = (typeof _sharedOrdersCache !== 'undefined' && Array.isArray(_sharedOrdersCache))
+            ? _sharedOrdersCache.filter(o => o && String(o.clientName || '').trim() === oldT).length : 0;
+        // 상대방 서버·공유 캐시의 전표는 건드리지 않는다 (_patchSharedOrder 호출 0건)
+        // 내 거래처 id를 옛 이름에 매핑해 두면 _orderClientKey가 공유 전표(옛 이름 그대로)를 같은 거래처로 묶는다
+        if (typeof _rememberClientRenameAlias === 'function') {
+            const c = (typeof clients !== 'undefined' && Array.isArray(clients))
+                ? clients.find(cl => cl && cl.name === newT) : null;
+            _rememberClientRenameAlias(oldT, c ? c.id : null);
+        }
+        return affected;
     } catch (e) { return 0; }
 }
 

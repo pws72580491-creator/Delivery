@@ -279,12 +279,45 @@ function _myAllOrders() {
     return [...orders, ...shared].filter(o => o && (o._mySharedEntry || !o.delegatedBy));
 }
 
+// ★ v203: 거래처 이름 변경 별칭(로컬 전용) — 내 거래처 이름을 바꿔도 상대방 워크스페이스의 공유(대납) 전표 clientName은
+//   옛 이름 그대로 남는다(상대방 거래처이므로 변경 금지, 서버 전송도 0건).
+//   미수금·거래처 통계 집계 키(_orderClientKey)가 '거래처 id'와 '옛 이름'으로 갈라지지 않게,
+//   옛 이름 → 내 거래처 id 매핑만 이 기기에 기억해 두고 집계할 때만 같은 거래처로 묶는다.
+//   (서버로 보내지 않는 로컬 별칭 — 백업/동기화 대상 아님)
+let _clientRenameAliases = (() => {
+    try {
+        const v = JSON.parse(localStorage.getItem('delivClientRenameAliases') || '{}');
+        return (v && typeof v === 'object' && !Array.isArray(v)) ? v : {};
+    } catch (e) { return {}; }
+})();
+function _saveClientRenameAliases() {
+    try { localStorage.setItem('delivClientRenameAliases', JSON.stringify(_clientRenameAliases)); } catch (e) {}
+}
+function _rememberClientRenameAlias(oldName, clientId) {
+    const o = (oldName == null ? '' : String(oldName)).trim();
+    if (!o) return;
+    if (clientId) _clientRenameAliases[o] = String(clientId);
+    else delete _clientRenameAliases[o];
+    _saveClientRenameAliases();
+}
+function _clientRenameAliasId(name) {
+    const n = (name == null ? '' : String(name)).trim();
+    if (!n) return '';
+    const id = _clientRenameAliases[n];
+    return id ? String(id) : '';
+}
+
 // ★ v195: 거래처 집계 키 — 내 전표(clientId 있음)와 내가 대납한 공유 전표(clientId 없음)를 같은 거래처로 묶는다.
 //   clientId가 없으면 같은 이름의 거래처 id로 보정하고, 그래도 없으면 이름을 쓴다.
+// ★ v203: 이름을 바꾼 내 거래처의 옛 이름으로 남아 있는 공유 전표는 로컬 별칭으로 같은 거래처 id에 묶는다.
 function _orderClientKey(o) {
     if (o.clientId) return o.clientId;
-    const c = (typeof clients !== 'undefined' && Array.isArray(clients)) ? clients.find(cl => cl.name === o.clientName) : null;
-    return c ? c.id : (o.clientName || '');
+    const _cl = (typeof clients !== 'undefined' && Array.isArray(clients)) ? clients : [];
+    const c = _cl.find(cl => cl.name === o.clientName);
+    if (c) return c.id;
+    const aliasId = (typeof _clientRenameAliasId === 'function') ? _clientRenameAliasId(o.clientName) : '';
+    if (aliasId && _cl.some(cl => cl.id === aliasId)) return aliasId;
+    return (o.clientName || '');
 }
 
 // 안정적 hash: 객체 키 삽입 순서에 무관하게 동일한 결과 보장
@@ -1105,6 +1138,14 @@ function _fbValueHandler(snap, _opts) {
         if (d.writtenBy === 'CRM_EXTERNAL') {
             if (d.orders) {
                 const incoming = _orderListFromFb(d.orders);
+                // ★ v203: 병합 직전 각 전표의 결제 상태(완납·수금액)를 기억해 두고, 병합 후 '실제로 상태가 바뀐 전표'만 보고 안내 문구를 고른다.
+                //   (v201은 incoming 배열 전체에 완납 전표가 하나라도 있으면 취소 알림도 '결제 처리됨'으로 떴다)
+                const _crmBefore = new Map();
+                incoming.forEach(o => {
+                    const id = String(o.id);
+                    const cur = orders.find(x => String(x.id) === id);
+                    _crmBefore.set(id, cur ? { isPaid: !!cur.isPaid, paidAmount: Number(cur.paidAmount) || 0 } : null);
+                });
                 // ★ v190: 공유 납품 경로와 같은 merge 헬퍼를 쓴다 (로컬에만 있는 항목은 건드리지 않음)
                 // ★ v200: CRM 결제 알림이므로 dirty 전표에도 결제 필드만 병합한다
                 const changed = _mergeIncomingOrders(incoming, { isCrm: true });
@@ -1115,12 +1156,27 @@ function _fbValueHandler(snap, _opts) {
                     _fullRender();
                     setSyncStatus('online');
                     if (_pend) debouncedSync();
-                    // ★ v201: CRM이 결제를 처리한 알림인지, 완납을 취소(미수로 되돌림)한 알림인지 구분해 안내한다
-                    const _crmPaid   = incoming.some(o => o.isPaid || Number(o.paidAmount) > 0);
-                    const _crmUnpaid = incoming.some(o => !o.isPaid && !(Number(o.paidAmount) > 0));
-                    if (_crmPaid)        toast('💳 CRM에서 결제 처리됨 — 화면이 업데이트됐습니다', 'var(--green)', 3000);
-                    else if (_crmUnpaid) toast('💳 CRM에서 결제가 취소됨 — 미수로 업데이트됐습니다', 'var(--orange)', 3000);
-                    else                 toast('💳 CRM 결제 정보가 업데이트됐습니다', 'var(--green)', 3000);
+                    // ★ v203: 실제로 상태가 바뀐 전표만 비교해 결제(완납·증액)와 취소(미수화·감액)를 구분한다
+                    let _crmPayChanged = false, _crmCancelChanged = false;
+                    incoming.forEach(o => {
+                        const id = String(o.id);
+                        const cur = orders.find(x => String(x.id) === id);
+                        if (!cur) return;
+                        const b = _crmBefore.get(id) || null;
+                        const bPaid = b ? b.isPaid : false;
+                        const bAmt  = b ? b.paidAmount : 0;
+                        const aPaid = !!cur.isPaid;
+                        const aAmt  = Number(cur.paidAmount) || 0;
+                        if (bPaid === aPaid && bAmt === aAmt) return;   // 상태 변화 없음 — 알림 판단에서 제외
+                        let up;
+                        if (bPaid !== aPaid) up = aPaid;               // 미수 → 완납(결제) / 완납 → 미수(취소)
+                        else up = aAmt > bAmt;                          // 부분 수금 증액(결제) / 감액(취소)
+                        if (up) _crmPayChanged = true; else _crmCancelChanged = true;
+                    });
+                    if (_crmPayChanged && _crmCancelChanged) toast('💳 CRM 결제 정보가 업데이트됐습니다 (결제·취소 반영)', 'var(--green)', 3000);
+                    else if (_crmCancelChanged) toast('💳 CRM에서 결제가 취소됨 — 미수로 업데이트됐습니다', 'var(--orange)', 3000);
+                    else if (_crmPayChanged)    toast('💳 CRM에서 결제 처리됨 — 화면이 업데이트됐습니다', 'var(--green)', 3000);
+                    else                        toast('💳 CRM 결제 정보가 업데이트됐습니다', 'var(--green)', 3000);
                 } else if (_pend) {
                     lastHash.orders = '';
                     debouncedSync();

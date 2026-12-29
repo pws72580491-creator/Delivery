@@ -52,10 +52,36 @@ function _renameClientStockLogs(oldName, newName) {
 // ★ v201: 전표의 납품일자를 바꾸면 그 전표로 생긴 재고 이력의 기준 날짜(originalDate)를 새 날짜로 옮긴다.
 //   재고 재계산은 (originalDate || date)가 오늘인 이력으로 '이미 차감된 납품'을 판별하므로,
 //   날짜만 바꾸면 같은 납품을 오늘 것으로 보고 다시 차감(이중 차감)하게 된다.
+// ★ v203: 예전에는 (거래처 이름 + 옛 날짜)으로만 매칭해서, 같은 날 같은 거래처 전표가 2건이면 1건만 옮겨도
+//   두 건의 이력이 모두 이동 → 🔄 재계산이 남은 1건을 못 찾아 다시 차감(이중 차감)했다.
+//   이제 이력마다 orderId를 기록하고:
+//     ① orderId가 있는 이력은 같은 orderId인 것만 정확히 이동한다.
+//     ② orderId가 없는 과거 이력(v2.0.2 이하)은 같은 날·같은 거래처의 전표가 1건뿐일 때만 안전하게 이동한다
+//        (2건 이상이면 어느 전표의 이력인지 알 수 없으므로 함부로 옮기지 않는다 — 재계산과 어긋나지 않게).
+//   호환: 첫 인자는 거래처 이름(문자열, 기존 시그니처) 또는 전표 객체({clientName, id}) 모두 허용.
 //   반환: 옮긴 로그 수
-function _moveOrderStockLogDate(clientName, oldDate, newDate) {
-    const c = (clientName == null ? '' : String(clientName)).trim();
+function _moveOrderStockLogDate(orderOrClient, oldDate, newDate, orderId) {
+    let c, oid;
+    if (orderOrClient && typeof orderOrClient === 'object') {
+        c = (orderOrClient.clientName == null ? '' : String(orderOrClient.clientName)).trim();
+        oid = (orderId != null && orderId !== '') ? String(orderId)
+             : (orderOrClient.id != null ? String(orderOrClient.id) : '');
+    } else {
+        c = (orderOrClient == null ? '' : String(orderOrClient)).trim();
+        oid = (orderId != null && orderId !== '') ? String(orderId) : '';
+    }
     if (!c || !oldDate || !newDate || oldDate === newDate) return 0;
+    const oidS = oid ? String(oid) : '';
+    // 같은 날·같은 거래처의 '재고에 반영되는' 내 전표 수 — orderId 없는 과거 이력은 1건일 때만 옮긴다
+    let sameDayOrders = 0;
+    ((typeof orders !== 'undefined' && Array.isArray(orders)) ? orders : []).forEach(o => {
+        if (!o || o.isVoid || o.delegatedBy) return;
+        if (o.isReturn && o.noStock) return;
+        if (!(o.items || []).length) return;
+        if (o.date !== oldDate) return;
+        if (String(o.clientName || '').trim() !== c) return;
+        sameDayOrders++;
+    });
     let n = 0;
     (typeof stockItems !== 'undefined' ? stockItems : []).forEach(si => {
         ((si && si.log) || []).forEach(l => {
@@ -63,7 +89,14 @@ function _moveOrderStockLogDate(clientName, oldDate, newDate) {
             if ((l.originalDate || l.date) !== oldDate) return;
             if (l.type !== 'auto' && l.type !== 'in' && l.type !== 'edit_adj' && l.type !== 'restore') return;
             const r = l.reason || '';
-            if (!(r.includes('(' + c + ')') || r.includes('(' + c + '·'))) return;
+            if (l.orderId != null && l.orderId !== '') {
+                // ① orderId가 기록된 이력 — 이 전표(orderId)의 이력만 이동
+                if (!oidS || String(l.orderId) !== oidS) return;
+            } else {
+                // ② orderId가 없는 과거 이력 — 같은 날·같은 거래처 전표가 1건일 때만 이동
+                if (sameDayOrders > 1) return;
+                if (!(r.includes('(' + c + ')') || r.includes('(' + c + '·'))) return;
+            }
             l.originalDate = newDate;
             n++;
         });
@@ -757,11 +790,15 @@ async function _submitOrderImpl() {
     let retOfDate = '';
     if (retOfId) { const f = _findOrderAnywhere(retOfId); if (f) retOfDate = f.order.date || ''; }
 
+    // ★ v203: 재고 이력에 전표 id(orderId)를 함께 기록해, 같은 날 같은 거래처의 전표가 여러 건일 때
+    //   납품일자를 고친 전표의 이력만 정확히 옮길 수 있게 한다 — 전표 id를 재고 처리 전에 미리 만든다.
+    const _orderIds = tempGroups.map(() => _uid());
+
     // ── 자동 재고 처리 (타인거래면 스킵) — 일반 납품은 차감, 반품/회수는 입고 ──
     // ★ 공유거래처 대납도 내가 직접 상품을 출고하는 거래이므로 내 재고에서 차감한다(타인거래와는 다름)
     // ★ v190: 재고에 입고하지 않기로 한 반품/회수(폐기·판매불가)는 재고를 건드리지 않는다
     if (stockAutoDeduct && !isVoid && !retNoStock) {
-        tempGroups.forEach(group => {
+        tempGroups.forEach((group, gi) => {
             (group.items||[]).forEach(it => {
                 const si = findStockByName(it.name);
                 if (!si) return;
@@ -774,7 +811,8 @@ async function _submitOrderImpl() {
                 si.updatedAt = new Date().toISOString();
                 const _reqDelta = isReturn ? qtyNum : -qtyNum;
                 const _autoLog = { type: isReturn ? 'in' : 'auto', qty: it._stockDelta, before, after: si.qty,
-                    reason: (isReturn ? (isSharedVirtual ? '공유대납반품입고(' : '반품/회수 입고(') : (isSharedVirtual ? '공유대납차감(' : '납품차감(')) + client.name + ')', date:group.date, at:new Date().toISOString() };
+                    reason: (isReturn ? (isSharedVirtual ? '공유대납반품입고(' : '반품/회수 입고(') : (isSharedVirtual ? '공유대납차감(' : '납품차감(')) + client.name + ')',
+                    date:group.date, at:new Date().toISOString(), orderId: _orderIds[gi] };
                 // ★ v198: 재고 0에 막혀 요청량보다 적게 차감된 경우 요청량·capped 표기 (재계산 이중 차감 방지·이력 추적용)
                 if (!isReturn && Math.abs(_reqDelta) > 0 && Math.abs(it._stockDelta) < Math.abs(_reqDelta)) { _autoLog.requested = _reqDelta; _autoLog.capped = true; }
                 (si.log = si.log||[]).unshift(_autoLog);
@@ -784,7 +822,7 @@ async function _submitOrderImpl() {
     }
 
     const newOrders = [];
-    tempGroups.forEach(group => {
+    tempGroups.forEach((group, gi) => {
         // 반품/회수: 수량·금액을 음수로 저장 → 재고(입고)·정산(차감) 전반에서 기존 수식이 그대로 상쇄 처리함
         const itemsForOrder = isReturn
             ? group.items.map(i => ({ ...i, qty: -i.qty, total: -i.total }))
@@ -797,7 +835,7 @@ async function _submitOrderImpl() {
         });
         const total = itemsForOrder.reduce((s,i)=>s+i.total,0);
         const order = {
-            id: _uid(), clientId: isSharedVirtual ? '' : clientIdRaw, clientName: client.name,
+            id: _orderIds[gi], clientId: isSharedVirtual ? '' : clientIdRaw, clientName: client.name,
             date:group.date, items:itemsForOrder,
             total, note: retNote, isPaid:false,
             createdAt:new Date().toISOString()
