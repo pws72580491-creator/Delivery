@@ -148,6 +148,31 @@ function _moveOrderStockLogDate(orderOrClient, oldDate, newDate, orderId) {
         const fullChange = r6(-(movingOrder.items || []).filter(same).reduce((s, it) => s + _itemStockQty(it), 0));
         let rest = r6(fullChange - movedOid);
         if (!rest || Math.sign(rest) !== Math.sign(fullChange)) return;
+        // ★ v205: v1.9.1 이전(부분차감인데 deducted 없음) 전표 보호 —
+        //   그 시절 재고가 모자라 일부만 차감된 전표는 로그에 실제 차감량(−2 등)만 남고 전표 품목에는 deducted가 없다.
+        //   이런 날 과거 이력을 전표 수량(요청량) 기준으로 나누면 형제 전표의 로그를 끌어와 🔄 재계산이 그만큼을 이중 차감한다.
+        //   → 같은 날 같은 품목 전표들의 요청 합계와 과거 이력의 요청 합계(로그.requested, 없으면 qty)가 어긋나면
+        //     이 전표 몫(과거 이력 합계 − 형제 요청 합계)만큼만 통째 이력으로 옮기고, 형제 로그는 쪼개지 않는다.
+        let legacyNoSplit = false;
+        {
+            const _hasDeducted = it => !!(it && it.deducted != null && it.deducted !== '' && isFinite(Number(it.deducted)));
+            const _movingItems = (movingOrder.items || []).filter(same);
+            const _movingLegacy = _movingItems.some(it => !_hasDeducted(it));
+            const _anyOidLog = log.some(l => l && l.orderId != null && l.orderId !== '' && l.date === oldDate);
+            if (_movingLegacy && !_anyOidLog) {
+                const _reqChange = o => r6(-(o.items || []).filter(same).reduce((s, it) => s + _itemStockQty(it), 0));
+                const _sibChange = r6(siblings.reduce((s, o) => s + _reqChange(o), 0));
+                const _reqTotal = r6(fullChange + _sibChange);
+                const _poolReq = r6(mine.reduce((s, l) => s + (l.requested != null && l.requested !== '' && isFinite(Number(l.requested)) ? Number(l.requested) : (Number(l.qty) || 0)), 0));
+                if (Math.abs(_poolReq - _reqTotal) > 1e-6) {
+                    const _inferred = r6(_poolReq - _sibChange);
+                    if (!_inferred || Math.sign(_inferred) !== Math.sign(fullChange) || Math.abs(_inferred) > Math.abs(fullChange) + 1e-6) return;
+                    rest = r6(_inferred - movedOid);
+                    if (!rest || Math.sign(rest) !== Math.sign(_inferred)) return;
+                    legacyNoSplit = true;
+                }
+            }
+        }
         // 같은 부호의 과거 이력만 — 수량이 딱 맞는 이력 우선
         const target = rest;
         const pool = mine.filter(l => Math.sign(Number(l.qty) || 0) === Math.sign(rest));
@@ -160,6 +185,8 @@ function _moveOrderStockLogDate(orderOrClient, oldDate, newDate, orderId) {
                 rest = r6(rest - q);
                 n++;
             } else {
+                // ★ v205: v1.9.1 이전 부분차감 전표는 형제 로그를 쪼개지 않는다(이중 차감 방지)
+                if (legacyNoSplit) break;
                 // 한 줄을 옮길 몫과 남길 몫으로 분할 — before/after·원본 날짜는 그대로 두고 qty만 나눈다
                 const moved = { ...l, qty: rest, originalDate: newDate };
                 delete moved.capped; delete moved.requested;   // 분할 조각은 원래의 capped 이벤트가 아니다

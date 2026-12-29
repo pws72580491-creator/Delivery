@@ -310,14 +310,55 @@ function _clientRenameAliasId(name) {
 // ★ v195: 거래처 집계 키 — 내 전표(clientId 있음)와 내가 대납한 공유 전표(clientId 없음)를 같은 거래처로 묶는다.
 //   clientId가 없으면 같은 이름의 거래처 id로 보정하고, 그래도 없으면 이름을 쓴다.
 // ★ v203: 이름을 바꾼 내 거래처의 옛 이름으로 남아 있는 공유 전표는 로컬 별칭으로 같은 거래처 id에 묶는다.
+// ★ v205: 옛 이름에 대한 별칭이 있으면 같은 이름의 새 거래처보다 별칭을 우선한다 — 개명한 거래처의 옛 이름과
+//   같은 이름으로 새 거래처를 만들어도, 옛 이름 그대로 남은 공유(대납) 전표는 원래(개명한) 거래처에 묶인다.
+//   (내 전표는 clientId가 있으므로 이 분기와 무관 — 새 거래처에 납품한 내 전표는 새 거래처 id 그대로 집계된다.)
 function _orderClientKey(o) {
     if (o.clientId) return o.clientId;
     const _cl = (typeof clients !== 'undefined' && Array.isArray(clients)) ? clients : [];
-    const c = _cl.find(cl => cl.name === o.clientName);
-    if (c) return c.id;
     const aliasId = (typeof _clientRenameAliasId === 'function') ? _clientRenameAliasId(o.clientName) : '';
     if (aliasId && _cl.some(cl => cl.id === aliasId)) return aliasId;
+    const c = _cl.find(cl => cl.name === o.clientName);
+    if (c) return c.id;
     return (o.clientName || '');
+}
+
+// ★ v205: 거래처 이름(현재 이름 또는 옛 이름) → 내 거래처 id. 현재 이름이 있으면 그 거래처, 없으면 옛 이름 별칭.
+function _clientLookupId(name) {
+    const n = (name == null ? '' : String(name)).trim();
+    if (!n) return '';
+    const _cl = (typeof clients !== 'undefined' && Array.isArray(clients)) ? clients : [];
+    const c = _cl.find(cl => cl && cl.name === n);
+    if (c) return c.id;
+    const aliasId = (typeof _clientRenameAliasId === 'function') ? _clientRenameAliasId(n) : '';
+    return (aliasId && _cl.some(cl => cl.id === aliasId)) ? aliasId : '';
+}
+
+// ★ v205: 거래처 집계 키에 해당하는 표시 이름 — clients의 현재 이름을 우선하고, 없으면 fallback
+function _clientDisplayName(key, fallback) {
+    const _cl = (typeof clients !== 'undefined' && Array.isArray(clients)) ? clients : [];
+    const c = _cl.find(cl => cl && cl.id === key);
+    if (c && c.name) return c.name;
+    return fallback || key || '(없음)';
+}
+
+// ★ v205: 해당 거래처 id로 개명되기 전 옛 이름들(로컬 별칭) — 공유 서버 조회에 함께 쓴다
+function _clientAliasNames(clientId) {
+    const id = (clientId == null ? '' : String(clientId));
+    if (!id) return [];
+    return Object.keys(_clientRenameAliases || {}).filter(n => String(_clientRenameAliases[n]) === id);
+}
+
+// ★ v205: 전표가 거래처 이름(화면에서 누른 현재 이름, 또는 옛 이름)에 해당하는지 — 개명 별칭이 걸린 공유(대납) 전표도
+//   같은 거래처로 본다. 현재 거래처가 있으면 그 id와 집계 키를 비교하고, 없으면 별칭 id → 이름 순으로 비교한다.
+function _orderMatchesClientName(o, name) {
+    if (!o) return false;
+    const n = (name == null ? '' : String(name)).trim();
+    if (!n) return false;
+    const key = _orderClientKey(o);
+    const cid = _clientLookupId(n);
+    if (cid) return key === cid;
+    return key === n || o.clientName === name || (o.clientName != null && String(o.clientName).trim() === n);
 }
 
 // 안정적 hash: 객체 키 삽입 순서에 무관하게 동일한 결과 보장

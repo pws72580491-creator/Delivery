@@ -123,9 +123,10 @@ function renderSettlement() {
     const month = document.getElementById('settlementMonth').value;
     if (!month) return;
     let filtered = applyPayFilter(_myAllOrders().filter(o=>o.date?.startsWith(month)));
-    // ★ 그룹 필터
+    // ★ 그룹 필터 (★ v205: 개명 별칭이 걸린 공유 전표도 같은 거래처 이름으로 걸리게)
     if (window._settleGroupFilterActive) {
-        filtered = filtered.filter(o => window._settleGroupFilterActive.has(o.clientName));
+        const _gf = [...window._settleGroupFilterActive];
+        filtered = filtered.filter(o => _gf.some(n => _orderMatchesClientName(o, n)));
     }
     const _et = o => o.isPaid && o.discount > 0 ? o.total - o.discount : o.total;
     const totalSales   = filtered.reduce((s,o)=>s+_et(o),0);
@@ -138,8 +139,9 @@ function renderSettlement() {
     window._settleMap = {};
     window._settleMonth = month;
     filtered.forEach(o => {
-        const key = o.clientName||'(없음)';
-        if (!window._settleMap[key]) window._settleMap[key]={total:0,paid:0,count:0};
+        // ★ v205: 개명 별칭이 걸린 공유 전표도 같은 거래처로 묶고, 표시 이름은 clients의 현재 이름을 쓴다
+        const key = _orderClientKey(o) || '(없음)';
+        if (!window._settleMap[key]) window._settleMap[key]={total:0,paid:0,count:0,name:_clientDisplayName(key, o.clientName || '(없음)')};
         // ★ v123 fix: 할인 완납 전표는 실청구액(_et, total-discount)으로 집계해야
         // 미수 = total - paid 계산 시 할인분이 남은 미수처럼 잘못 표시되지 않는다.
         // (상단 요약 박스는 이미 _et를 쓰고 있었는데, 거래처별 테이블만 raw o.total을 쓰고 있었음)
@@ -185,24 +187,24 @@ function renderSettlementDaily() {
         return;
     }
 
-    // 거래처별 그룹핑
+    // 거래처별 그룹핑 (★ v205: 개명 별칭이 걸린 공유 전표도 같은 거래처로 묶고 표시 이름은 현재 이름)
     const clientMap = {};
     dayOrders.forEach(o => {
-        const k = o.clientName||'(없음)';
-        if (!clientMap[k]) clientMap[k] = [];
-        clientMap[k].push(o);
+        const k = _orderClientKey(o) || '(없음)';
+        if (!clientMap[k]) clientMap[k] = { name: _clientDisplayName(k, o.clientName || '(없음)'), list: [] };
+        clientMap[k].list.push(o);
     });
 
     el.innerHTML = `
         <div style="font-size:11px;color:var(--text2);margin-bottom:8px;">총 ${dayOrders.length}건 · ${Object.keys(clientMap).length}개 거래처</div>
-        ${Object.entries(clientMap).map(([cname, list]) => {
+        ${Object.values(clientMap).map(({ name: cname, list }) => {
             const _et = o => o.isPaid && o.discount > 0 ? o.total - o.discount : o.total;
             const cTotal  = list.reduce((s,o)=>s+_et(o),0);
             const cUnpaid = _sumUnpaidByClient(list); // ★ v190p2: 거래처별 반품 상쇄 후 음수 제거
             return `
             <div class="card" style="margin-bottom:10px;padding:12px;">
                 <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-                    <span style="font-weight:900;font-size:15px;color:var(--accent);">${cname}</span>
+                    <span style="font-weight:900;font-size:15px;color:var(--accent);">${escapeHtml(cname)}</span>
                     <span style="font-size:12px;color:var(--text2);">${list.length}건</span>
                 </div>
                 ${list.map(o => `
@@ -340,8 +342,10 @@ function renderSettleTable() {
     const q   = document.getElementById('settleSearchModal')?.value || '';
     const map = window._settleMap||{};
     const month = window._settleMonth||'';
-    let entries = Object.entries(map).sort((a,b)=>a[0].localeCompare(b[0],'ko'));
-    if (q) entries = entries.filter(([name])=>matchSearch(name,q));
+    // ★ v205: map 키는 집계 키(거래처 id) — 표시·검색·명세표 이동에는 현재 거래처 이름(name)을 쓴다
+    const _entryName = ([key, d]) => (d && d.name) || key;
+    let entries = Object.entries(map).sort((a,b)=>_entryName(a).localeCompare(_entryName(b),'ko'));
+    if (q) entries = entries.filter(e=>matchSearch(_entryName(e),q));
     const el = document.getElementById('settleModalBody');
     const _ttl = document.getElementById('settleListTitle');
     if (_ttl) _ttl.textContent = '📋 거래처별 정산' + (month ? ' · ' + month : '');
@@ -365,14 +369,14 @@ function renderSettleTable() {
                 <th class="text-right">미수<span class="settle-unit">(원)</span></th>
             </tr></thead>
             <tbody>
-                ${entries.map(([name,d])=>`
+                ${entries.map(e=>{ const name = _entryName(e); const d = e[1]; return `
                     <tr onclick="showClientStatement('${escapeAttr(name)}','${escapeAttr(month)}')">
                         <td style="color:var(--accent);font-weight:700;">${highlight(name, q)}</td>
                         <td class="text-center">${d.count}</td>
                         <td class="text-right">${fmt(d.total)}</td>
                         <td class="text-right">${fmt(d.paid)}</td>
                         <td class="text-right" style="color:var(--red);font-weight:${d.total-d.paid>0?'700':'400'};">${fmt(Math.max(0, d.total-d.paid))}</td>
-                    </tr>`).join('')}
+                    </tr>`; }).join('')}
             </tbody>
         </table>
         </div>`;
@@ -575,6 +579,9 @@ function _toggleStatPayHistory() {
 
 async function showClientStatement(clientName, month) {
     const monthStart = month+'-01';
+    // ★ v205: 개명한 거래처는 상대방 워크스페이스에 옛 이름으로 남아 있으므로 서버 조회에 옛 이름(별칭)도 포함한다
+    const _stmtClientId = _clientLookupId(clientName);
+    const _stmtAliasNames = _stmtClientId ? _clientAliasNames(_stmtClientId) : [];
 
     // ── 공유 워크스페이스에서 동일 거래처명 내역 fetch ──
     const sharedWsIds = _getSharedWs();
@@ -591,20 +598,28 @@ async function showClientStatement(clientName, month) {
                 const allowedClients = rawSc.map(item => typeof item === 'string' ? item : item.name);
                 // 허용 목록이 비어있으면 공유 안 함
                 if (!allowedClients.length) return;
-                // 현재 거래처가 허용 목록에 없으면 스킵
-                if (!allowedClients.includes(clientName)) return;
-                // 2) 허용된 경우에만 내역 fetch
+                // 현재 거래처(또는 개명 전 옛 이름)가 허용 목록에 없으면 스킵
+                const lookupNames = [clientName, ..._stmtAliasNames]
+                    .filter((n, i, a) => n && a.indexOf(n) === i && allowedClients.includes(n));
+                if (!lookupNames.length) return;
+                // 2) 허용된 경우에만 내역 fetch (현재 이름 + 옛 이름 각각)
                 const myWsId = (localStorage.getItem('workspaceId') || '').toLowerCase();
-                const snap = await napumDb.ref(`workspaces/${wsId}/orders`)
-                    .orderByChild('clientName').equalTo(clientName).get();
-                if (!snap.exists()) return;
-                Object.values(snap.val() || {}).forEach(o => {
-                    // ★ delegatedBy가 없으면(=원 거래처 담당자 본인이 직접 납품) 또는
-                    //   delegatedBy가 내 wsId가 아니면(=다른 사용자가 대납) 제외
-                    //   → 내가 직접 대납한 거래만 명세표에 포함
-                    if (!o.delegatedBy || o.delegatedBy !== myWsId) return;
-                    sharedOrders.push({ ...o, _sharedWsId: wsId, _mySharedEntry: true });
-                });
+                for (const _ln of lookupNames) {
+                    const snap = await napumDb.ref(`workspaces/${wsId}/orders`)
+                        .orderByChild('clientName').equalTo(_ln).get();
+                    if (!snap.exists()) continue;
+                    Object.values(snap.val() || {}).forEach(o => {
+                        // ★ delegatedBy가 없으면(=원 거래처 담당자 본인이 직접 납품) 또는
+                        //   delegatedBy가 내 wsId가 아니면(=다른 사용자가 대납) 제외
+                        //   → 내가 직접 대납한 거래만 명세표에 포함
+                        if (!o.delegatedBy || o.delegatedBy !== myWsId) return;
+                        const _cand = { ...o, _sharedWsId: wsId, _mySharedEntry: true };
+                        // ★ v205: 동명의 새 거래처에 옛 이름 공유 전표가 섞이지 않게 실제 거래처 일치를 확인
+                        if (!_orderMatchesClientName(_cand, clientName)) return;
+                        if (sharedOrders.some(x => x.id === _cand.id)) return;
+                        sharedOrders.push(_cand);
+                    });
+                }
             } catch(e) { /* 접근 불가 워크스페이스 무시 */ }
         }));
     }
@@ -613,7 +628,7 @@ async function showClientStatement(clientName, month) {
     {
         const _sharedIds = new Set(sharedOrders.map(o => o.id));
         (typeof _sharedOrdersCache !== 'undefined' ? _sharedOrdersCache : [])
-            .filter(o => (o._mySharedEntry || !o.delegatedBy) && o.clientName === clientName && !_sharedIds.has(o.id))
+            .filter(o => (o._mySharedEntry || !o.delegatedBy) && _orderMatchesClientName(o, clientName) && !_sharedIds.has(o.id))
             .forEach(o => sharedOrders.push({ ...o, _mySharedEntry: true }));
     }
     const hasShared = sharedOrders.length > 0;
@@ -626,21 +641,21 @@ async function showClientStatement(clientName, month) {
         ...sharedOrders,
     ];
 
-    const filt = allOrders.filter(o=>o.clientName===clientName&&o.date?.startsWith(month)).sort((a,b)=>(a.date||'').localeCompare(b.date||''));
+    const filt = allOrders.filter(o=>_orderMatchesClientName(o, clientName)&&o.date?.startsWith(month)).sort((a,b)=>(a.date||'').localeCompare(b.date||''));
     // 할인 완납된 전표는 실청구액(total - discount)으로 집계
     const _effectiveTotal = o => o.isPaid && o.discount > 0 ? o.total - o.discount : o.total;
     const monthTotal  = filt.reduce((s,o)=>s+_effectiveTotal(o),0);
     // 수금액 = 완납전표 합산 + 부분입금 누적액
     const monthPaid   = filt.reduce((s,o)=>s+_actualPaid(o),0);
     const monthUnpaid = monthTotal - monthPaid;
-    const carryOrders = allOrders.filter(o=>o.clientName===clientName&&o.date<monthStart&&!o.isPaid).sort((a,b)=>(a.date||"").localeCompare(b.date||""));
+    const carryOrders = allOrders.filter(o=>_orderMatchesClientName(o, clientName)&&o.date<monthStart&&!o.isPaid).sort((a,b)=>(a.date||"").localeCompare(b.date||""));
     const carryAmt    = carryOrders.reduce((s,o)=>s+o.total-(o.paidAmount||0),0);
     const grandUnpaid = carryAmt + monthUnpaid;
     // ── 오늘 이전까지(어제까지) 해당 거래처 합계 ──
     const todayStr = todayKST();
-    const beforeTodayOrders = allOrders.filter(o=>o.clientName===clientName && o.date < todayStr && o.date?.startsWith(month));
+    const beforeTodayOrders = allOrders.filter(o=>_orderMatchesClientName(o, clientName) && o.date < todayStr && o.date?.startsWith(month));
     const beforeTodayTotal  = beforeTodayOrders.reduce((s,o)=>s+_effectiveTotal(o),0);
-    const client = clients.find(c=>c.name===clientName);
+    const client = clients.find(c=>c.name===clientName) || (_stmtClientId ? clients.find(c=>c.id===_stmtClientId) : null);
     const phone  = client?.phone||'';
     const _monthLabel = (() => { const p = month.split('-'); return p.length >= 2 ? `${parseInt(p[1])}월` : month; })();
     // ★ v172: 공유 텍스트·문자 본문은 '전월 이월 제외' 옵션을 반영해서 만든다 (화면 표시는 그대로)
@@ -835,7 +850,14 @@ async function showClientStatement(clientName, month) {
         </button>
         <button class="btn-bulk-pay" onclick="bulkPayClient('${escapeAttr(clientName)}','${escapeAttr(month)}')">
             💚 미수금 전체 완납 (${fmt(grandUnpaid)}원)
-        </button>` : `<button onclick="bulkUnpayClient('${escapeAttr(clientName)}','${escapeAttr(month)}')" style="width:100%;text-align:center;color:var(--green);font-weight:700;margin-top:10px;font-size:13px;background:none;border:none;cursor:pointer;padding:6px 0;" title="탭하여 완납 전체 취소">✅ 완납 완료 <span style="font-size:11px;color:var(--text3);font-weight:600;">(탭하여 취소)</span></button>`}`;
+        </button>` : (() => {
+            // ★ v205: 이번 달에 실제로 취소할 완납 전표(bulkUnpayClient 대상)가 있을 때만 완납 취소 버튼을 보여준다
+            const _cancelTargets = [...orders.filter(o => !o.delegatedBy), ...(typeof _sharedOrdersCache !== 'undefined' ? _sharedOrdersCache : [])]
+                .filter(o => _orderMatchesClientName(o, clientName) && o.date?.startsWith(month) && o.isPaid);
+            return _cancelTargets.length
+                ? `<button onclick="bulkUnpayClient('${escapeAttr(clientName)}','${escapeAttr(month)}')" style="width:100%;text-align:center;color:var(--green);font-weight:700;margin-top:10px;font-size:13px;background:none;border:none;cursor:pointer;padding:6px 0;" title="탭하여 완납 전체 취소">✅ 완납 완료 <span style="font-size:11px;color:var(--text3);font-weight:600;">(탭하여 취소)</span></button>`
+                : `<div style="width:100%;text-align:center;color:var(--text3);font-weight:600;margin-top:10px;font-size:12px;padding:6px 0;">처리할 내역 없음</div>`;
+        })()}`;
     // 계산서 일괄 체크박스 — 현재 명세표에 보이는 전표 기준으로 전체/부분/전체해제 상태 반영
     const _invoiceTargets = [...carryOrders, ...filt];
     const _invoiceAllCb = document.getElementById('statementInvoiceAllCb');
@@ -853,7 +875,7 @@ async function toggleAllInvoiceIssued(clientName, month) {
     const monthStart = month + '-01';
     const allOrdersForBulk = [...orders.filter(o => !o.delegatedBy), ..._sharedOrdersCache];
     const targets = allOrdersForBulk.filter(o =>
-        o.clientName === clientName &&
+        _orderMatchesClientName(o, clientName) &&
         (o.date?.startsWith(month) || (o.date < monthStart && !o.isPaid))
     );
     if (!targets.length) return;
@@ -889,14 +911,14 @@ function saveStatementPNG(clientName, month, mode) { // mode: 'share' = 저장 �
     // ★ v175: 화면 명세표와 같은 전표 구성 — 내 전표(대납 제외) + 내가 대납한 공유 전표(화면이 불러온 것)
     const _stmtShared = (_statSharedCtx && _statSharedCtx.clientName === clientName) ? _statSharedCtx.list : [];
     const _stmtOrders = [...orders.filter(o => !o.delegatedBy), ..._stmtShared];
-    const filt = _stmtOrders.filter(o => o.clientName === clientName && o.date?.startsWith(month))
+    const filt = _stmtOrders.filter(o => _orderMatchesClientName(o, clientName) && o.date?.startsWith(month))
                        .sort((a, b) => (a.date||"").localeCompare(b.date||""));
     const _effectiveTotal = o => o.isPaid && o.discount > 0 ? o.total - o.discount : o.total;
     const monthTotal  = filt.reduce((s, o) => s + _effectiveTotal(o), 0);
     const monthPaid   = filt.reduce((s,o)=>s+_actualPaid(o),0);
     const monthUnpaid = monthTotal - monthPaid;
     // ★ v172: '전월 이월 제외' 옵션이 켜져 있으면 전월 미수 전표를 이미지에 담지 않는다(이월 칸·행·청구금액에서 모두 빠짐)
-    const carryOrders = _statExcludeCarry() ? [] : _stmtOrders.filter(o => o.clientName === clientName && o.date < monthStart && !o.isPaid)
+    const carryOrders = _statExcludeCarry() ? [] : _stmtOrders.filter(o => _orderMatchesClientName(o, clientName) && o.date < monthStart && !o.isPaid)
                               .sort((a, b) => (a.date||"").localeCompare(b.date||""));
     const carryAmt    = carryOrders.reduce((s, o) => s + o.total - (o.paidAmount || 0), 0);
     const grandUnpaid = carryAmt + monthUnpaid;
@@ -1452,7 +1474,7 @@ function _getUnpaidList(clientName, month) {
     const monthStart = month + '-01';
     const allOrders = [...orders.filter(o => !o.delegatedBy), ..._sharedOrdersCache];
     return allOrders
-        .filter(o => o.clientName === clientName && !o.isPaid &&
+        .filter(o => _orderMatchesClientName(o, clientName) && !o.isPaid &&
                      (o.date?.startsWith(month) || o.date < monthStart))
         .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
 }
@@ -2162,7 +2184,7 @@ function bulkPayClient(clientName, month) {
     // 공유 캐시 포함
     const allOrdersForBulk = [...orders.filter(o => !o.delegatedBy), ..._sharedOrdersCache];
     const unpaidList = allOrdersForBulk.filter(o =>
-        o.clientName === clientName &&
+        _orderMatchesClientName(o, clientName) &&
         (o.date?.startsWith(month) || o.date < monthStart) &&
         !o.isPaid
     );
@@ -2239,7 +2261,7 @@ async function _doBulkPay(selectedMethod) {
 async function bulkUnpayClient(clientName, month) {
     const allOrdersForBulk = [...orders.filter(o => !o.delegatedBy), ..._sharedOrdersCache];
     const paidAll = allOrdersForBulk.filter(o =>
-        o.clientName === clientName &&
+        _orderMatchesClientName(o, clientName) &&
         o.date?.startsWith(month) &&
         o.isPaid
     );

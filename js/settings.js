@@ -170,12 +170,16 @@ function exportHistoryExcel() {
 
 function exportSettlementExcel() {
     if (!_xlsxReady()) return;
+    // ★ v205: 행 금액은 화면 총 매출과 같은 실청구액(할인 완납은 total - discount) — 할인·수금액 컬럼을 함께 내보낸다
+    const _etX = o => o.isPaid && o.discount > 0 ? o.total - o.discount : o.total;
+    const _discX = o => o.isPaid && o.discount > 0 ? o.discount : 0;
+    const _rowX = o => ({ 날짜:o.date, 거래처:o.clientName, 품목:(o.items||[]).map(i=>`${i.name}(${Math.abs(i.qty)})`).join(','), 금액:_etX(o), 할인:_discX(o), 수금액:_actualPaid(o), 수금상태:o.isReturn?'반품/회수':(o.isPaid?'완납':'미수'), 수금방법:_excelPayMethod(o), 메모:o.note||'' });
     if (settleUnit === 'daily') {
         const date = document.getElementById('settlementDateDaily').value;
         if (!date) return toast('❗ 날짜를 선택하세요');
         const filtered = applyPayFilter(_myAllOrders().filter(o=>o.date===date));
         if (!filtered.length) return toast('❗ 해당 날짜 데이터가 없습니다');
-        const rows = filtered.map(o=>({ 날짜:o.date, 거래처:o.clientName, 품목:(o.items||[]).map(i=>`${i.name}(${Math.abs(i.qty)})`).join(','), 금액:o.total, 수금상태:o.isReturn?'반품/회수':(o.isPaid?'완납':'미수'), 수금방법:_excelPayMethod(o), 메모:o.note||'' }));
+        const rows = filtered.map(_rowX);
         const ws = XLSX.utils.json_to_sheet(rows);
         const wb = XLSX.utils.book_new();
         XLSX.utils.book_append_sheet(wb, ws, '일별정산');
@@ -187,18 +191,20 @@ function exportSettlementExcel() {
         if (!year) return toast('❗ 연도를 선택하세요');
         const filtered = applyPayFilter(_myAllOrders().filter(o=>o.date?.startsWith(String(year))));
         if (!filtered.length) return toast('❗ 해당 연도 데이터가 없습니다');
-        const qMap = { '1분기':{매출:0,수금:0,건수:0}, '2분기':{매출:0,수금:0,건수:0}, '3분기':{매출:0,수금:0,건수:0}, '4분기':{매출:0,수금:0,건수:0} };
+        const qMap = { '1분기':{매출:0,수금:0,건수:0,list:[]}, '2분기':{매출:0,수금:0,건수:0,list:[]}, '3분기':{매출:0,수금:0,건수:0,list:[]}, '4분기':{매출:0,수금:0,건수:0,list:[]} };
         // ★ v123 fix: 할인 완납 전표는 실청구액(total-discount)으로 집계 — 원래 raw total을 그대로 더해
         // '미수'(매출-수금) 컬럼에 할인분이 남은 미수처럼 잘못 표시되던 문제 (renderSettlement와 동일 원인)
-        const _etQ = o => o.isPaid && o.discount > 0 ? o.total - o.discount : o.total;
+        const _etQ = _etX;
         filtered.forEach(o => {
             const m = parseInt(o.date.slice(5,7));
             const q = m<=3?'1분기':m<=6?'2분기':m<=9?'3분기':'4분기';
             qMap[q].매출 += _etQ(o);
             qMap[q].수금 += _actualPaid(o);
             qMap[q].건수++;
+            qMap[q].list.push(o);
         });
-        const rows = Object.entries(qMap).map(([q,v])=>({ 분기:q, 건수:v.건수, 매출:v.매출, 수금:v.수금, 미수:v.매출-v.수금 }));
+        // ★ v205: 분기 미수는 화면(renderSettlementQuarterly)과 같은 거래처별 상쇄 후 음수 제거 기준
+        const rows = Object.entries(qMap).map(([q,v])=>({ 분기:q, 건수:v.건수, 매출:v.매출, 수금:v.수금, 미수:_sumUnpaidByClient(v.list) }));
         const ws = XLSX.utils.json_to_sheet(rows);
         const wb = XLSX.utils.book_new();
         XLSX.utils.book_append_sheet(wb, ws, '분기별정산');
@@ -210,7 +216,7 @@ function exportSettlementExcel() {
     if (!month) return toast('❗ 정산 월을 선택하세요');
     const filtered = applyPayFilter(_myAllOrders().filter(o=>o.date?.startsWith(month)));
     if (!filtered.length) return toast('❗ 해당 월 데이터가 없습니다');
-    const rows = filtered.map(o=>({ 날짜:o.date, 거래처:o.clientName, 품목:(o.items||[]).map(i=>`${i.name}(${Math.abs(i.qty)})`).join(','), 금액:o.total, 수금상태:o.isReturn?'반품/회수':(o.isPaid?'완납':'미수'), 수금방법:_excelPayMethod(o), 메모:o.note||'' }));
+    const rows = filtered.map(_rowX);
     const ws = XLSX.utils.json_to_sheet(rows);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, '정산');

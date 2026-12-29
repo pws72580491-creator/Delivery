@@ -58,7 +58,8 @@ function renderDashboard() {
     _myAllOrders().forEach(o => {
         if (o.isPaid) return;
         const key = _orderClientKey(o);
-        if (!clientUnpaidMap[key]) clientUnpaidMap[key] = { name: o.clientName||'(없음)', amt: 0, oldestDate: o.date, phone: '' };
+        // ★ v205: 개명한 거래처는 옛 이름 공유 전표만 있어도 clients의 현재 이름으로 표시
+        if (!clientUnpaidMap[key]) clientUnpaidMap[key] = { name: _clientDisplayName(key, o.clientName||'(없음)'), amt: 0, oldestDate: o.date, phone: '' };
         // ★ 반품/회수(음수 total)도 그대로 합산해 같은 거래처 미수금과 상쇄
         clientUnpaidMap[key].amt += (o.total - (o.paidAmount||0));
         if (o.date < clientUnpaidMap[key].oldestDate) clientUnpaidMap[key].oldestDate = o.date;
@@ -168,7 +169,8 @@ function renderUnpaid() {
         if (!remain) return;
         const key = _orderClientKey(o);
         if (!clientMap[key]) clientMap[key] = {
-            name: o.clientName || '(없음)', amt: 0, orders: [], oldestDate: o.date, phone: '', clientId: o.clientId
+            // ★ v205: 개명한 거래처는 옛 이름 공유 전표만 있어도 clients의 현재 이름으로 표시
+            name: _clientDisplayName(key, o.clientName || '(없음)'), amt: 0, orders: [], oldestDate: o.date, phone: '', clientId: o.clientId
         };
         clientMap[key].amt += remain;
         clientMap[key].orders.push({ ...o, _remain: remain });
