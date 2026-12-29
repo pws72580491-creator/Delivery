@@ -1,5 +1,5 @@
-// ★ v199: 실시간 동기화 데이터 유실 3건(dirty/deleted 보호·업로드 중 타기기 변경 재조회) + 수금 개선 3건 — 캐시 이름을 올려 즉시 갱신되게 함
-const CACHE_NAME = 'delivery-pro-v199';
+// ★ v200: 수정 4건(CRM 결제 도착 시 dirty 전표 결제 필드 병합·재고 재계산 오인 수정·반품 수금 메모 편집 복구·혼합결제 이체/현금 직접 입력) — 캐시 이름을 올려 즉시 갱신되게 함
+const CACHE_NAME = 'delivery-pro-v200';
 // ★ v164: 외부 CDN 스크립트(Firebase / xlsx / html2canvas)는 버전이 URL에 박혀 있어 내용이 바뀌지 않으므로 별도 캐시에 보관.
 //   예전엔 SW가 외부 요청을 전혀 캐시하지 않아, 브라우저 HTTP 캐시가 비워진 상태에서 오프라인으로 앱을 열면
 //   Firebase SDK가 로드되지 않았다. 앱 버전이 바뀌어도 지워지지 않도록 CACHE_NAME과 분리했다.
