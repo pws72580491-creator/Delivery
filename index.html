@@ -13,7 +13,7 @@
     <meta name="apple-mobile-web-app-title" content="납품관리">
     <link rel="apple-touch-icon" href="./icon-192.png">
     <link rel="manifest" href="./manifest.json">
-    <title>납품 관리 Pro v204</title>
+    <title>납품 관리 Pro v205</title>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js" defer></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js" defer></script>
     <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-app-compat.js" defer></script>
@@ -62,7 +62,7 @@
             <div class="logo-icon">📦</div>
             <div>
                 <div class="logo-text">납품 관리 Pro</div>
-                <div class="logo-sub">v204 · PWA 앱 설치 지원</div>
+                <div class="logo-sub">v205 · PWA 앱 설치 지원</div>
             </div>
         </div>
         <div class="header-btns">
@@ -649,7 +649,7 @@
     <div class="card">
         <div class="card-title">앱 정보</div>
         <div style="font-size:13px;color:var(--text2);line-height:2;margin-bottom:12px;">
-            버전: <strong style="color:var(--accent);">v204</strong> &nbsp;·&nbsp; PWA 앱 설치 지원<br>
+            버전: <strong style="color:var(--accent);">v205</strong> &nbsp;·&nbsp; PWA 앱 설치 지원<br>
             거래처: <span id="infoClients">0</span>개 &nbsp;·&nbsp;
             납품내역: <span id="infoOrders">0</span>건
         </div>
@@ -662,6 +662,10 @@
             <div style="font-size:11px;font-weight:700;color:var(--text2);letter-spacing:.7px;text-transform:uppercase;margin-bottom:8px;">변경 이력</div>
             <div id="changelogList" style="display:flex;flex-direction:column;gap:6px;">
                 <!-- 현재 버전 -->
+                <div class="changelog-item">
+                    <span class="changelog-ver" style="color:var(--green);">v205</span>
+                    <span class="changelog-desc">검수에서 확인한 6건 수정. ① 거래처 이름을 바꾼 뒤 공유(대납) 전표 미수금이 명세표·입금 처리·전체 완납·정산 거래처별 표에서 빠지거나 옛 이름·새 이름 두 줄로 갈라지던 문제를 고쳤습니다 — 개명 전 옛 이름의 공유 전표도 같은 거래처로 묶고(명세표 서버 조회에도 옛 이름 포함), 개명한 거래처의 옛 이름과 같은 이름의 새 거래처를 만들어도 옛 이름 공유 전표는 원래 거래처로 남습니다. ② 일별 정산 화면의 거래처 이름을 HTML 이스케이프해 이름에 특수문자가 있어도 안전하게 표시합니다. ③ 분기별 정산 엑셀의 미수금을 화면과 같은 거래처별 상쇄 기준으로 맞추고, 월별·일별 정산 엑셀은 금액을 실청구액(할인 반영)으로 내보내며 할인·수금액 컬럼을 추가해 화면 합계와 일치시켰습니다. ④ 거래명세표의 '완납 완료(탭하여 취소)' 버튼은 그 달에 실제로 취소할 완납 전표가 있을 때만 보이고, 없으면 '처리할 내역 없음'으로 표시합니다. ⑤ v1.9.1 이전에 재고가 모자라 일부만 차감된 전표(부분차감)의 납품일자를 옮길 때 형제 전표의 재고 이력을 쪼개 끌어와 재계산이 이중 차감하던 문제를 막았습니다 — 어긋난 날은 이 전표 몫만 통째로 옮기고 형제 이력은 나누지 않습니다. ⑥ 거래처를 개명한 뒤 옛 이름과 같은 이름으로 새 거래처를 등록해도 옛 이름 공유 전표의 미수가 새 거래처로 흡수되지 않습니다.</span>
+                </div>
                 <div class="changelog-item">
                     <span class="changelog-ver" style="color:var(--green);">v204</span>
                     <span class="changelog-desc">과거 재고 이력 수량 분할 이동 통합. ① 같은 날 같은 거래처 전표가 2건 이상일 때도 전표 id가 없는 과거 재고 이력의 날짜 이동을 지원합니다 — 납품일자를 바꾸면 그 전표가 옛 날짜에 반영한 품목별 재고 변화량만큼만 과거 이력을 옮깁니다. 같은 날 2건(예: 10개·20개) 중 10개 전표를 옮기면 수량이 딱 맞는 이력을 먼저 옮기고, 합쳐진 이력(30개) 하나뿐이면 10개만 옮기고 20개는 그대로 남깁니다(이력 한 줄을 옮길 몫과 남길 몫으로 분할). 형제 전표에 없는 품목은 전부 이동하고, 반품·소수 수량·여러 품목도 같은 규칙으로 처리합니다. ② 전표 id가 기록된 새 이력은 전과 같이 그 전표의 이력만 정확히 옮깁니다. ③ 재고에 반영되지 않는 전표(타인거래·대납·재고 미반영 회수)는 재고 이력을 건드리지 않습니다.</span>
