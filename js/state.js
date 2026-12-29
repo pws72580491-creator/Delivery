@@ -912,19 +912,38 @@ function _applySharedClientsClearedFromServer(serverClearedVal) {
 // ─── Firebase 실시간 리스너 핸들러 (workspaceRef.on('value', ...) 공용) ───
 // ★ v190: 공유 납품·CRM 결제 수신 시 쓰는 orders 개별 merge 공통 헬퍼.
 //   서버 스냅샷을 기준으로 추가/갱신만 하고, 서버에 없는 내 로컬 전표는 건드리지 않는다.
+//   ★ v200: opts.isCrm(CRM_EXTERNAL 결제 알림)이면 아직 업로드 전인 내 수정(_dirtyOrders) 전표라도
+//     결제 필드만 병합한다 — 납품앱에서 CRM 우선권을 명시적으로 해제한 전표(local.crmControlled === null)가
+//     아니고 서버 전표가 CRM 결제 전표(o.crmControlled === true)면, 기존 _mergeCrmPaymentFields로
+//     결제 필드(isPaid·paidAmount·paidAt·paidMethod·paidMethodDetail·crmControlled)만 반영하고
+//     내 메모(note)·품목(items) 등 로컬 수정은 그대로 보존한다.
+//     (메모 수정 직후 CRM 완납이 도착해 서버는 완납인데 내 화면은 미수로 남던 이중 수금 위험 방지)
 //   반환값: 실제로 orders가 바뀌었는지 여부
-function _mergeIncomingOrders(incoming) {
+function _mergeIncomingOrders(incoming, opts) {
+    const isCrm = !!(opts && opts.isCrm);
     let changed = false;
     incoming.forEach(o => {
         const id = String(o.id);
+        // ★ v199: 아직 서버에 올라가지 않은 내 삭제(_deletedOrders)는 되살리지 않는다.
+        //   (삭제가 서버에 올라가기 전에 공유 납품·CRM 알림이 오면 orders.push로 되살아나던 문제)
+        //   ★ v200: CRM 결제 알림이라도 삭제한 전표는 되살리지 않는다.
+        if (_deletedOrders.has(id)) return;
+        const idx = orders.findIndex(x => String(x.id) === id);
         // ★ v199: 아직 서버에 올라가지 않은 내 로컬 수정(_dirtyOrders)은 덮어쓰지 않는다.
         //   (CRM 결제·공유 납품 알림이 업로드 전에 도착해 방금 고친 메모 등이 사라지던 문제)
         //   일반 수신 경로(_overlayPendingOrders)와 같은 보호 원칙.
-        if (_dirtyOrders.has(id)) return;
-        // ★ v199: 아직 서버에 올라가지 않은 내 삭제(_deletedOrders)는 되살리지 않는다.
-        //   (삭제가 서버에 올라가기 전에 공유 납품·CRM 알림이 오면 orders.push로 되살아나던 문제)
-        if (_deletedOrders.has(id)) return;
-        const idx = orders.findIndex(x => String(x.id) === id);
+        //   ★ v200: 단, CRM 결제 알림이면 결제 필드만 병합한다(아래).
+        if (_dirtyOrders.has(id)) {
+            const local = idx >= 0 ? orders[idx] : null;
+            // 명시적으로 CRM 우선권을 해제한 전표(local.crmControlled === null)는 CRM 값으로 되돌리지 않는다
+            if (!(isCrm && local && local.crmControlled !== null)) return;
+            // 서버 전표가 CRM 결제 전표(crmControlled === true)일 때만 값이 바뀐다(_mergeCrmPaymentFields가 판단)
+            const _before = [local.isPaid, local.paidAmount, local.paidAt, local.paidMethod, local.paidMethodDetail];
+            _mergeCrmPaymentFields(local, o);
+            const _after = [local.isPaid, local.paidAmount, local.paidAt, local.paidMethod, local.paidMethodDetail];
+            if (dataHash(_before) !== dataHash(_after)) changed = true;
+            return;
+        }
         if (idx < 0) {
             orders.push(o);
             changed = true;
@@ -1067,7 +1086,8 @@ function _fbValueHandler(snap, _opts) {
             if (d.orders) {
                 const incoming = _orderListFromFb(d.orders);
                 // ★ v190: 공유 납품 경로와 같은 merge 헬퍼를 쓴다 (로컬에만 있는 항목은 건드리지 않음)
-                const changed = _mergeIncomingOrders(incoming);
+                // ★ v200: CRM 결제 알림이므로 dirty 전표에도 결제 필드만 병합한다
+                const changed = _mergeIncomingOrders(incoming, { isCrm: true });
                 const _pend = _dirtyOrders.size || _deletedOrders.size; // ★ v164 (위와 동일)
                 if (changed) {
                     lastHash.orders = _pend ? '' : dataHash(orders);
