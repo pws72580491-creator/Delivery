@@ -600,14 +600,21 @@ body.light .stat-card.orange .stat-value { color:#a07010; }
 .date-group-subtotal { font-size:12px; color:var(--text2); }
 .temp-item-row {
     display:flex; justify-content:space-between;
+    gap:10px; align-items:center;
     background:var(--surf3);
     padding:10px 11px;
     border-radius:var(--radius-xs);
     margin-bottom:6px;
     font-size:13px;
-    align-items:center;
     border:1px solid var(--border);
 }
+/* ★ v202: 품목 줄 2줄 구조 — 왼쪽(품목명 위 / 수량×단가 아래), 오른쪽(합계·✕ 한 줄 고정) */
+.temp-item-info { flex:1; min-width:0; }
+.temp-item-name { font-weight:700; color:var(--text); line-height:1.35; word-break:break-word; overflow-wrap:anywhere; }
+.temp-item-meta { font-size:12px; color:var(--text2); white-space:nowrap; font-variant-numeric:tabular-nums; line-height:1.35; margin-top:2px; }
+.temp-item-right { display:flex; align-items:center; gap:8px; flex-shrink:0; white-space:nowrap; }
+.temp-item-total { font-weight:700; color:var(--text); font-variant-numeric:tabular-nums; }
+.temp-item-del { flex-shrink:0; background:none; border:none; color:var(--red); cursor:pointer; font-size:16px; line-height:1; padding:2px; }
 .price-hint { font-size:11px; color:var(--text2); margin-top:5px; }
 
 /* 거래처별 품목 추천 */
@@ -704,7 +711,7 @@ body.light .stat-card.orange .stat-value { color:#a07010; }
 .order-total { font-family:'DM Mono',monospace; font-weight:700; font-size:15px; color:var(--accent); }
 .order-month-total { font-size:13px; color:var(--text3); white-space:nowrap; text-align:right; } /* v165: 11→13px (가독성) */
 .order-month-total b { font-family:'DM Mono',monospace; font-weight:700; font-size:15px; color:var(--text2); } /* v165: 12→15px — 납품금액(.order-total, 15px)과 동일 크기 */
-.pay-badge { font-size:10px; padding:4px 10px; border-radius:99px; font-weight:700; cursor:pointer; }
+.pay-badge { font-size:10px; padding:4px 10px; border-radius:99px; font-weight:700; cursor:pointer; white-space:nowrap; }
 .pay-badge.paid   { background:var(--green-dim); color:var(--green); }
 .pay-badge.unpaid { background:var(--red-dim); color:var(--red); }
 .order-actions { display:flex; gap:6px; margin-top:10px; padding-top:10px; border-top:1px solid var(--border); flex-wrap:nowrap; }
@@ -832,6 +839,8 @@ body.light .stat-card.orange .stat-value { color:#a07010; }
 }
 .settle-table th { background:var(--surf3); padding:10px 10px; text-align:left; border-bottom:2px solid var(--border); color:var(--text2); font-size:11px; font-weight:800; letter-spacing:.6px; }
 .settle-table td { padding:10px 10px; border-bottom:1px solid var(--border); }
+/* ★ v202: 명세표 금액 칸의 '원'이 아랫줄로 꺾이지 않게 */
+.settle-table td.text-right, .settle-table th.text-right { white-space:nowrap; }
 /* border-collapse:separate 시 좌우 테두리 제거 (settlementTable 전용) */
 #settlementTable .settle-table th,
 #settlementTable .settle-table td { border-left:none; border-right:none; border-top:none; }
@@ -943,6 +952,8 @@ body.light .stat-card.orange .stat-value { color:#a07010; }
 .detail-table { width:100%; border-collapse:collapse; font-size:13px; }
 .detail-table th { background:var(--surf3); padding:9px 10px; border-bottom:2px solid var(--border); font-size:11px; color:var(--text2); font-weight:700; }
 .detail-table td { padding:10px 10px; border-bottom:1px solid var(--border); }
+/* ★ v202: 단가·금액 칸의 '원'이 아랫줄로 꺾이지 않게 */
+.detail-table th, .detail-table td.text-right, .detail-table th.text-right { white-space:nowrap; }
 
 /* ═══════════════════════════════════════
    설정 탭 — v58
