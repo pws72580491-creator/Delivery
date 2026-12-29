@@ -460,12 +460,17 @@ function renderTempGroups() {
     }
     list.innerHTML = tempGroups.map((g,gi) => {
         const gTotal = g.items.reduce((s,i)=>s+i.total,0);
+        // ★ v202: 품목 줄을 2줄 구조로 — 위: 품목명(긴 이름은 자연스럽게 줄바꿈), 아래: 수량×단가.
+        //   오른쪽 합계·✕ 버튼은 한 줄 고정(nowrap·flex-shrink:0)이라 '원'이 아랫줄로 꺾이거나 숫자가 붙지 않는다.
         const rows = g.items.map((it,ii) => `
             <div class="temp-item-row">
-                <span><strong>${escapeHtml(it.name)}</strong> | ${escapeHtml(it.qty)}개 × ${fmt(it.price)}원</span>
-                <div style="display:flex;align-items:center;gap:6px;">
-                    <span>${fmt(it.total)}원</span>
-                    <button onclick="removeTempGroupItem(${gi},${ii})" style="background:none;border:none;color:var(--red);cursor:pointer;font-size:16px;">✕</button>
+                <div class="temp-item-info">
+                    <div class="temp-item-name">${escapeHtml(it.name)}</div>
+                    <div class="temp-item-meta">${escapeHtml(it.qty)}개 × ${fmt(it.price)}원</div>
+                </div>
+                <div class="temp-item-right">
+                    <span class="temp-item-total">${fmt(it.total)}원</span>
+                    <button class="temp-item-del" onclick="removeTempGroupItem(${gi},${ii})" aria-label="${escapeAttr(it.name)} 삭제" title="품목 삭제">✕</button>
                 </div>
             </div>`).join('');
         return `<div class="date-group-card">
